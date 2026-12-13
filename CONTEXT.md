@@ -130,17 +130,17 @@
 * `stage_single_frame_input (L47-L59)` — Stages RGB image as `000001.jpg` for SMPLer-X.
 * `discover_smplerx_params (L62-L72)` — Globs exported `.npz`/`.pkl` SMPL-X params.
 * `_generate_canonical_rotations (L75-L87)`, `_bbox_iou_3d (L90-L105)`, `_symmetric_chamfer (L108-L116)`, `_umeyama_similarity (L119-L142)`, `_subsample_points (L145-L153)` — Pure NumPy/SciPy 3D alignment primitives.
-* `align_smplx_to_trellis (L156-L282)` — 24-orientation SO(3) search + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
-* `run_stage2b_smplerx (L285-L535)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
-* `main (L538-L556)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `align_smplx_to_trellis (L156-L292)` — Upright-preserving 4-yaw canonical search (maps SMPLer-X `-Y` up -> TRELLIS `+Y` up) + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
+* `run_stage2b_smplerx (L295-L545)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
+* `main (L548-L566)` — CLI entrypoint wrapped in `run_with_diagnostics`.
 
 ### `src/stage2c_disentangle.py`
 * `_run_sam2_worker (L42-L123)` — Isolated SAM 2 worker in `env_sam2` (`fp16` autocast) -> `garment_mask.png`.
-* `project_mask_to_garment_mesh (L126-L214)` — Projects `trellis_full.obj` onto `garment_mask.png` -> `garment_layer.obj`.
-* `_build_uniform_laplacian (L217-L233)`, `_sample_oriented_garment_surface (L236-L267)` (deterministic vertices + centroids + edge midpoints), `compute_cloth_penetration_rate (L270-L294)` — SDF and sparse Laplacian primitives.
-* `solve_sdf_penetration (L297-L413)` — Vectorized SDF + L2 + annealed Laplacian penetration solver with blended inward normals (`< 1.0%`) -> `inner_body_opt.obj`.
-* `run_stage2c_disentangle (L416-L576)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
-* `main (L579-L613)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
+* `project_mask_to_garment_mesh (L126-L221)` — Front-view projection search across horizontal axes/signs onto `garment_mask.png` -> `garment_layer.obj`.
+* `_build_uniform_laplacian (L224-L240)`, `_sample_oriented_garment_surface (L243-L274)` (deterministic vertices + centroids + edge midpoints), `compute_cloth_penetration_rate (L277-L301)` — SDF and sparse Laplacian primitives.
+* `solve_sdf_penetration (L304-L420)` — Vectorized SDF + L2 + annealed Laplacian penetration solver with blended inward normals (`< 1.0%`) -> `inner_body_opt.obj`.
+* `run_stage2c_disentangle (L423-L583)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L586-L620)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
 
 ### `src/evaluate.py`
 * `_load_trimesh (L39-L51)`, `extract_foreground_mask (L54-L110)`, `_rotate_y_axis (L113-L126)` — Mesh loading and foreground extraction.

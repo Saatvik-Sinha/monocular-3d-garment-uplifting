@@ -501,23 +501,23 @@ def run_stage3_evaluation(
         m_garment = _load_trimesh(garment_obj)
         m_inner_after = _load_trimesh(inner_after_obj)
 
-        # Pick best upright sign (+up vs -up) per variant maximizing Silhouette IoU
+        # Pick best front-facing yaw (0, 90, 180, 270 deg) maximizing Silhouette IoU
         def _eval_variant(
             label: str,
             mesh_layers: Sequence[Tuple[Any, Tuple[int, int, int]]],
         ) -> Tuple[Dict[str, float], Any]:
             best_iou = -1.0
-            best_flip = True
+            best_yaw = 0.0
             best_render = None
             best_mask = None
-            for flip_up in (True, False):
+            for cand_yaw in (0.0, 90.0, 180.0, 270.0):
                 r_rgb, r_mask = render_mesh_orthographic(
-                    mesh_layers, image_size=(384, 384), yaw_deg=0.0, flip_up=flip_up
+                    mesh_layers, image_size=(384, 384), yaw_deg=cand_yaw, flip_up=True
                 )
                 iou = compute_silhouette_iou(r_mask, fg_mask)
                 if iou > best_iou:
                     best_iou = iou
-                    best_flip = flip_up
+                    best_yaw = cand_yaw
                     best_render = r_rgb
                     best_mask = r_mask
 
@@ -526,12 +526,12 @@ def run_stage3_evaluation(
                 input_rgb=input_rgb,
                 input_fg_mask=fg_mask,
                 meshes=mesh_layers,
-                yaw_angles=yaw_angles,
-                flip_up=best_flip,
+                yaw_angles=[best_yaw + a for a in yaw_angles],
+                flip_up=True,
                 arcface_weights_path=arcface_path if arcface_path.is_file() else None,
             )
             print(
-                f"[Stage 3] {label} | Silhouette IoU={best_iou:.4f} | "
+                f"[Stage 3] {label} | yaw={best_yaw:.0f}deg | Silhouette IoU={best_iou:.4f} | "
                 f"2D Landmark Err={lm_err:.4f} | Identity Sim={id_sim:.4f}"
             )
             return (

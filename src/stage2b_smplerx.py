@@ -196,12 +196,22 @@ def align_smplx_to_trellis(
     v_src_centered = (v_src_orig - src_centroid) * base_scale
     v_tgt_centered = v_tgt - tgt_centroid
 
-    # Step 2: Exhaustive 24-orientation canonical 90-degree SO(3) axis-flip search
+    # Step 2: Upright-preserving canonical yaw search (4 rotations around upright axis).
+    # SMPLer-X exports in OpenCV camera space (-Y = up, head at min Y), whereas
+    # TRELLIS (.glb -> .obj via trimesh/glTF) uses +Y = up (head at max Y).
+    # Enforcing upright axis alignment prevents wide skirts/coats from flipping SMPL-X upside down.
     src_sub = _subsample_points(v_src_centered, max_points=2000)
     tgt_sub = _subsample_points(v_tgt_centered, max_points=3000)
     tree_tgt_sub = cKDTree(tgt_sub)
 
-    rotations = _generate_canonical_rotations()
+    src_up_axis = int(np.argmax(v_src_centered.max(axis=0) - v_src_centered.min(axis=0)))
+    tgt_up_axis = int(np.argmax(v_tgt_centered.max(axis=0) - v_tgt_centered.min(axis=0)))
+    all_rotations = _generate_canonical_rotations()
+    # Keep only the 4 yaw rotations that map SMPLer-X -up (head) -> TRELLIS +up (head)
+    rotations = [r for r in all_rotations if r[tgt_up_axis, src_up_axis] < -0.5]
+    if not rotations:
+        rotations = all_rotations
+
     best_score = float("inf")
     best_idx = 0
     best_rot = rotations[0]

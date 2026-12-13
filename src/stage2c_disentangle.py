@@ -149,50 +149,57 @@ def project_mask_to_garment_mesh(
     if len(xs) == 0:
         raise ValueError(f"SAM 2 garment mask is completely empty: {garment_mask_path}")
 
-    # Determine upright axis (largest extent) and horizontal axis best matching mask width
+    # Determine upright axis (largest extent) and test both horizontal view axes
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
     extents = verts.max(axis=0) - verts.min(axis=0)
     up_axis = int(np.argmax(extents))
     other_axes = [a for a in (0, 1, 2) if a != up_axis]
-    # Human body is wider shoulder-to-shoulder than front-to-back
-    horiz_axis = other_axes[0] if extents[other_axes[0]] >= extents[other_axes[1]] else other_axes[1]
 
-    # Map normalized mesh (horiz, up) into full-body portrait coordinates matching mask vertical span
-    x_min, x_max = float(verts[:, horiz_axis].min()), float(verts[:, horiz_axis].max())
     y_min, y_max = float(verts[:, up_axis].min()), float(verts[:, up_axis].max())
-    x_norm = (verts[:, horiz_axis] - x_min) / max(x_max - x_min, 1e-8)
     y_norm = (verts[:, up_axis] - y_min) / max(y_max - y_min, 1e-8)
 
     # Project onto image coordinates (top of mesh = top of person near mask/image top)
     mask_x0, mask_x1 = float(xs.min()), float(xs.max())
     mask_y0, mask_y1 = float(ys.min()), float(ys.max())
-    # Account for head (~12% above garment top) and feet (~10% below garment bottom)
-    person_y0 = max(0.0, mask_y0 - 0.12 * (mask_y1 - mask_y0))
-    person_y1 = min(float(h - 1), mask_y1 + 0.10 * (mask_y1 - mask_y0))
+    # Account for head (~18% above garment top) and feet (~12% below garment bottom)
+    person_y0 = max(0.0, mask_y0 - 0.18 * (mask_y1 - mask_y0))
+    person_y1 = min(float(h - 1), mask_y1 + 0.12 * (mask_y1 - mask_y0))
     person_x0 = max(0.0, mask_x0 - 0.05 * (mask_x1 - mask_x0))
     person_x1 = min(float(w - 1), mask_x1 + 0.05 * (mask_x1 - mask_x0))
 
-    # Try both up-orientations (+up vs -up) and pick the one with higher garment mask hit rate
+    # TRELLIS (+Y = up) -> yn = 1.0 - y_norm puts head at top (py = person_y0).
+    # Test both horizontal axes and signs to pick the true front-facing view matching SAM 2 mask.
     best_vert_mask = None
-    best_hits = -1
-    for flip_y in (True, False):
-        yn = (1.0 - y_norm) if flip_y else y_norm
-        px = np.clip(np.round(person_x0 + x_norm * (person_x1 - person_x0)).astype(int), 0, w - 1)
-        py = np.clip(np.round(person_y0 + yn * (person_y1 - person_y0)).astype(int), 0, h - 1)
-        hits = mask_img[py, px]
-        if int(hits.sum()) > best_hits:
-            best_hits = int(hits.sum())
-            best_vert_mask = hits
+    best_score = -1.0
+    best_px = None
+    best_py = None
+    yn = 1.0 - y_norm
+    py_cand = np.clip(np.round(person_y0 + yn * (person_y1 - person_y0)).astype(int), 0, h - 1)
+    for horiz_axis in other_axes:
+        x_min, x_max = float(verts[:, horiz_axis].min()), float(verts[:, horiz_axis].max())
+        x_norm_raw = (verts[:, horiz_axis] - x_min) / max(x_max - x_min, 1e-8)
+        for flip_x in (False, True):
+            xn = (1.0 - x_norm_raw) if flip_x else x_norm_raw
+            px_cand = np.clip(np.round(person_x0 + xn * (person_x1 - person_x0)).astype(int), 0, w - 1)
+            hits = mask_img[py_cand, px_cand]
+            # Reward both mask recall and horizontal aspect agreement with the SAM 2 garment mask
+            proj_canvas = np.zeros((h, w), dtype=bool)
+            proj_canvas[py_cand, px_cand] = True
+            inter = float(np.sum(proj_canvas & mask_img))
+            union = float(np.sum(proj_canvas | mask_img))
+            score = inter / max(union, 1.0) + 0.25 * float(hits.mean())
+            if score > best_score:
+                best_score = score
+                best_vert_mask = hits
+                best_px = px_cand
+                best_py = py_cand
 
-    assert best_vert_mask is not None
+    assert best_vert_mask is not None and best_px is not None and best_py is not None
     # Dilate mask slightly if hit rate is very low (< 10% of vertices)
     if best_vert_mask.mean() < 0.10:
         dilated = binary_dilation(mask_img, iterations=5)
-        yn = 1.0 - y_norm
-        px = np.clip(np.round(person_x0 + x_norm * (person_x1 - person_x0)).astype(int), 0, w - 1)
-        py = np.clip(np.round(person_y0 + yn * (person_y1 - person_y0)).astype(int), 0, h - 1)
-        best_vert_mask = dilated[py, px]
+        best_vert_mask = dilated[best_py, best_px]
 
     face_hits = best_vert_mask[faces].sum(axis=1) >= 2
     if int(face_hits.sum()) < 50:
