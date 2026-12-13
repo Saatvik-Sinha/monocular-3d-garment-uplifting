@@ -7,11 +7,12 @@ remains safe to import and syntax-check on CPU-only development machines.
 from __future__ import annotations
 
 import gc
+import subprocess
 import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
@@ -371,3 +372,36 @@ def run_with_diagnostics(
             "error": f"{type(exc).__name__}: {exc}",
             "diagnostic": block,
         }
+
+
+def run_streamed(
+    cmd: Sequence[Any],
+    cwd: Optional[str | Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    tail_lines: int = 30,
+) -> None:
+    """Run a subprocess while streaming stdout/stderr live; raise with tail on error."""
+    str_cmd = [str(c) for c in cmd]
+    print(f"$ {' '.join(str_cmd)}")
+    proc = subprocess.Popen(
+        str_cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    tail: List[str] = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="")
+        tail.append(line.rstrip())
+        if len(tail) > tail_lines:
+            tail.pop(0)
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(
+            f"Command exited with code {rc}: {' '.join(str_cmd)}\n"
+            "--- Last output lines ---\n" + "\n".join(tail)
+        )
+

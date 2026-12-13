@@ -25,8 +25,8 @@
 * **Directory Scaffold** (`configs/`, `data/input/`, `outputs/{stage1_lhm,stage2a_trellis,stage2b_smplerx,stage2c_disentangle}/`, `report/`, `src/`): Empty folders tracked with `.gitkeep` for disk-based handoff across isolated Conda environments.
 * **`requirements.txt`**: Lightweight orchestrator/mesh/eval packages (`trimesh`, `pyyaml`, `numpy`, `scipy`, `pillow`, `imageio`, `matplotlib`).
 * **`configs/default.yaml`**: Central config for paths, T4 guardrails (`max_vram_gb: 15.0`, `use_fp16: true`, `allow_bf16: false`), isolated env names (`env_lhm`, `trellis`, `smplerx`, `env_sam2`), checkpoints, and `< 1.0%` penetration target. Flags Verification Checkpoints (`stage1_lhm.prior_model_archive_url`, `stage2b_smplerx.repo_url`).
-* **`src/__init__.py`** & **`src/utils_io.py`**: CPU-safe lazy `torch` utilities (`StageProfiler`, `update_results_markdown`, `run_with_diagnostics` printing `=== DIAGNOSTIC BLOCK ===`).
-* **`run_pipeline.ipynb` (Cell 0)**: Private GitHub sync via Colab Secret `GH_TOKEN`, `nvidia-smi` T4 check, `requirements.txt` install, and Stage 0 smoke test.
+* **`src/__init__.py`** & **`src/utils_io.py`**: CPU-safe lazy `torch` utilities (`StageProfiler`, `update_results_markdown`, `run_with_diagnostics` printing `=== DIAGNOSTIC BLOCK ===`, and `run_streamed` for live subprocess output).
+* **`run_pipeline.ipynb` (Cells 0.1–0.3)**: Split into 3 focused cells: Cell 0.1 (private GitHub sync via `GH_TOKEN`), Cell 0.2 (`nvidia-smi` T4 check & `requirements.txt` install), Cell 0.3 (Stage 0 smoke test).
 
 ### Stage 1
 * **`configs/default.yaml` (updated)**: Added `stage1_lhm.lhm_dir` (`/content/third_party/LHM`), `conda_root` (`/content/miniconda3`), `model_name` (`LHM-MINI`), and `metadata_json` (`outputs/stage1_lhm/stage1_metadata.json`).
@@ -35,9 +35,9 @@
   * Inspects `LHM/inference_mesh.sh` at runtime (`inspect_inference_mesh_script`) before passing `$2` (staged single-image folder) so no undocumented flags are hallucinated.
   * Snapshots mesh files before/after execution (`snapshot_mesh_files` / `discover_exported_mesh`) to resolve the upstream Verification Checkpoint on mesh extension, then converts via `trimesh` to `outputs/stage1_lhm/baseline_mesh.obj`.
   * Writes `outputs/stage1_lhm/stage1_metadata.json`, `lhm_run.log`, and updates both the Stage Execution Log and Row 1 of the Ablation Table in `report/results_summary.md`.
-* **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `_run_stream`):
+* **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `src.utils_io.run_streamed`):
   * **Cell 1.1**: Installs Miniforge3 (if missing) into `/content/miniconda3` and creates `env_lhm` (Python 3.10) using `--override-channels -c conda-forge` (bypassing Anaconda `defaults` ToS errors).
-  * **Cell 1.2**: Clones `aigc3d/LHM` and installs CUDA 11.8/12.1 dependencies inside `env_lhm` (`.lhm_env_installed` stamp).
+  * **Cell 1.2**: Clones `aigc3d/LHM`, pins `pip<25.3`, `setuptools<70`, `wheel`, `ninja`, `cython`, sets `PIP_NO_BUILD_ISOLATION=1`, `TORCH_CUDA_ARCH_LIST=7.5`, `FORCE_CUDA=1`, `MAX_JOBS=2` (fixing `chumpy`, `pytorch3d`, `diff-gaussian-rasterization`, `simple-knn` wheel builds), runs `install_cu118.sh` or `install_cu121.sh`, and verifies imports before writing `.lhm_env_installed`.
   * **Cell 1.3**: Handles optional `LHM_PRIOR_MODEL_URL`, downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
   * **Cell 1.4**: Executes `run_stage1_baseline()`, verifies `outputs/stage1_lhm/baseline_mesh.obj`, and prints `report/results_summary.md`.
 
@@ -65,11 +65,11 @@
 ## 4. Exact Function Index (Verified Line Numbers)
 
 ### `src/utils_io.py`
-* `load_config (L39-L48)`, `ensure_dir (L51-L55)`, `_try_import_torch (L58-L65)`
-* `get_gpu_vram_stats (L68-L91)`, `clear_gpu_memory (L94-L101)`
-* `StageProfiler (L104-L177)`: `__init__ (L112-L129)`, `__enter__ (L131-L139)`, `__exit__ (L141-L165)`, `summary_dict (L167-L177)`
-* `_default_results_template (L180-L190)`, `_upsert_markdown_table_row (L193-L218)`, `update_results_markdown (L221-L286)`
-* `_extract_failure_location (L289-L295)`, `format_diagnostic_block (L298-L329)`, `run_with_diagnostics (L332-L373)`
+* `load_config (L40-L49)`, `ensure_dir (L52-L56)`, `_try_import_torch (L59-L66)`
+* `get_gpu_vram_stats (L69-L92)`, `clear_gpu_memory (L95-L102)`
+* `StageProfiler (L105-L178)`: `__init__ (L113-L130)`, `__enter__ (L132-L140)`, `__exit__ (L142-L166)`, `summary_dict (L168-L178)`
+* `_default_results_template (L181-L191)`, `_upsert_markdown_table_row (L194-L219)`, `update_results_markdown (L222-L287)`
+* `_extract_failure_location (L290-L296)`, `format_diagnostic_block (L299-L330)`, `run_with_diagnostics (L333-L374)`, `run_streamed (L377-L406)`
 
 ### `src/stage1_baseline_lhm.py`
 * `SubprocessVRAMMonitor (L38-L87)`: `__init__ (L41-L46)`, `_query_used_gb (L48-L66)`, `_poll_loop (L68-L75)`, `__enter__ (L77-L81)`, `__exit__ (L83-L87)`
