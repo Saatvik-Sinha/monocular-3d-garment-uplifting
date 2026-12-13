@@ -12,9 +12,9 @@
 | :--- | :--- | :--- |
 | **Stage 0** | Scaffold, `requirements.txt`, `configs/default.yaml`, `src/utils_io.py`, `run_pipeline.ipynb` (Cells 0.1–0.3), `CONTEXT.md` | **COMPLETED** |
 | **Stage 1** | Baseline — LHM (`3DAIGC/LHM-MINI`) -> `outputs/stage1_lhm/baseline_mesh.obj` (14.15 GB VRAM, 113.4s, V=11,076, F=22,068) | **COMPLETED** |
-| **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` | **READY FOR COLAB TEST** |
-| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` | **NEXT** |
-| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | PENDING |
+| **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` (10.01 GB VRAM, 133.4s, V=3,931, F=5,480) | **COMPLETED** |
+| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` | **READY FOR COLAB TEST** |
+| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | **NEXT** |
 | **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` | PENDING |
 
 ---
@@ -51,6 +51,15 @@
   * **Cell 2A.2**: Clones `microsoft/TRELLIS` (`--recurse-submodules`), runs `setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast` (no `--flash-attn`, T4 `sm_75`, `PIP_BUILD_ISOLATION=0`), explicitly installs `xformers==0.0.27.post2` (cu118), `kaolin` (torch-2.4.0_cu118), and `nvdiffrast` (`--no-build-isolation`) if `setup.sh` skips `2.4.0+cu118`, and verifies imports.
   * **Cell 2A.3**: Runs `run_stage2a_trellis()`, verifies `trellis_full.glb` and `trellis_full.obj`, and prints `report/results_summary.md`.
 
+### Stage 2B
+* **`configs/default.yaml` (updated)**: Populated verified `caizhongang/SMPLer-X` GitHub & HF repo, `smplerx_dir`, `model_name: smpler_x_s32`, Faster R-CNN detector URL, `output_raw_smplx`, `output_inner_body`, `alignment_transform`, and `metadata_json`.
+* **`src/stage2b_smplerx.py`**: Stages input image as `000001.jpg`, runs `main/inference.py --pretrained_model smpler_x_s32 --save_mesh` in isolated `smplerx` Conda env (monitored by `SubprocessVRAMMonitor`), globs exported mesh/params, and aligns raw SMPL-X inside `trellis_full.obj` via centroid/height normalization, exhaustive 24-orientation SO(3) axis-flip search, and 35-iter trimmed Umeyama ICP (70% closest correspondences). Exports `inner_body.obj`, `alignment_transform.json`, `stage2b_metadata.json`, and updates `report/results_summary.md`.
+* **`run_pipeline.ipynb` (Cells 2B.1–2B.4)**:
+  * **Cell 2B.1**: Creates `smplerx` env (Python 3.8, `torch==1.12.0+cu113`, `mmcv-full==1.7.1`, `numpy<1.24`).
+  * **Cell 2B.2**: Clones `caizhongang/SMPLer-X`, installs `requirements.txt` and `main/transformer_utils` (`-e .`).
+  * **Cell 2B.3**: Downloads `smpler_x_s32.pth.tar` (HF) + Faster R-CNN detector, and links SMPL-X body models from Stage 1's `LHM/pretrained_models/human_model_files/`.
+  * **Cell 2B.4**: Runs `run_stage2b_smplerx()`, verifies `inner_body.obj` & `alignment_transform.json`, and prints `report/results_summary.md`.
+
 ---
 
 ## 3. Exact Data Flow & Interfaces
@@ -63,8 +72,8 @@
    * Updates `report/results_summary.md`.
 3. **Stage 2A (TRELLIS -> Full Clothed 3D Prior)** *(Implemented)*:
    * Input RGB -> `microsoft/TRELLIS-image-large` (`ATTN_BACKEND=xformers`, `SPCONV_ALGO=native`, `trellis` env) -> `outputs/stage2a_trellis/sample.ply` & `trellis_full.glb` -> converted via `trimesh` to `outputs/stage2a_trellis/trellis_full.obj` (`V: (N, 3)`, `F: (M, 3)`) + `stage2a_metadata.json`.
-4. **Stage 2B (SMPLer-X -> Aligned Inner Body)**:
-   * Input RGB (`512x384`) -> `smpler_x_s32.pth.tar` (`smplerx` env) -> axis-flip + ICP alignment to `trellis_full.obj` -> `outputs/stage2b_smplerx/inner_body.obj` & `alignment_transform.json`.
+4. **Stage 2B (SMPLer-X -> Aligned Inner Body)** *(Implemented)*:
+   * Stages input RGB as `outputs/stage2b_smplerx/input_frames/000001.jpg` -> `smpler_x_s32` (`smplerx` env) -> `raw_smplx.obj` -> 24-orientation SO(3) axis-flip + trimmed Umeyama ICP against `trellis_full.obj` -> `outputs/stage2b_smplerx/inner_body.obj` (`V: (N, 3)`, `F: (M, 3)`) & `alignment_transform.json`.
 5. **Stage 2C (SAM 2 + SDF Solver -> Disentangled Layers)**:
    * Input RGB -> `sam2.1_hiera_tiny.pt` (`env_sam2`, `fp16`) -> `garment_mask.png` -> 2D-to-3D projection -> `garment_layer.obj` -> SDF inward offset solver (`< 1.0%` penetration) -> `inner_body_opt.obj`.
 6. **Stage 3 (Evaluation -> Report)**:
@@ -98,3 +107,11 @@
 * `convert_glb_to_obj (L117-L153)` — Validates `trellis_full.glb` via `trimesh` and exports `trellis_full.obj`.
 * `run_stage2a_trellis (L156-L296)` — End-to-end Stage 2A runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
 * `main (L299-L339)` — CLI entrypoint supporting orchestrator and `--worker` modes.
+
+### `src/stage2b_smplerx.py`
+* `stage_single_frame_input (L47-L59)` — Stages RGB image as `000001.jpg` for SMPLer-X.
+* `discover_smplerx_params (L62-L72)` — Globs exported `.npz`/`.pkl` SMPL-X params.
+* `_generate_canonical_rotations (L75-L87)`, `_bbox_iou_3d (L90-L105)`, `_symmetric_chamfer (L108-L116)`, `_umeyama_similarity (L119-L142)`, `_subsample_points (L145-L153)` — Pure NumPy/SciPy 3D alignment primitives.
+* `align_smplx_to_trellis (L156-L282)` — 24-orientation SO(3) search + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
+* `run_stage2b_smplerx (L285-L448)` — End-to-end Stage 2B runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L451-L469)` — CLI entrypoint wrapped in `run_with_diagnostics`.

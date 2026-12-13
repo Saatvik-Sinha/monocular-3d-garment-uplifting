@@ -62,13 +62,21 @@ stage2a_trellis:
   metadata_json: "outputs/stage2a_trellis/stage2a_metadata.json"
 
 stage2b_smplerx:
-  # Verification Checkpoint: set SMPLERX_REPO_URL before running Stage 2B on Colab
-  repo_url: ""
+  repo_url: "https://github.com/caizhongang/SMPLer-X.git"
+  hf_repo_id: "caizhongang/SMPLer-X"
+  smplerx_dir: "/content/third_party/SMPLer-X"
+  conda_root: "/content/miniconda3"
+  model_name: "smpler_x_s32"
   checkpoint: "smpler_x_s32.pth.tar"
   alt_checkpoint: "smpler_x_b32.pth.tar"
+  backbone_checkpoint: "vitpose_small.pth"
+  detector_checkpoint: "faster_rcnn_r50_fpn_1x_coco_20200130-047c8118.pth"
+  detector_url: "https://download.openmmlab.com/mmdetection/v2.0/faster_rcnn/faster_rcnn_r50_fpn_1x_coco/faster_rcnn_r50_fpn_1x_coco_20200130-047c8118.pth"
   input_resolution: [512, 384]  # [H, W]
+  output_raw_smplx: "outputs/stage2b_smplerx/raw_smplx.obj"
   output_inner_body: "outputs/stage2b_smplerx/inner_body.obj"
   alignment_transform: "outputs/stage2b_smplerx/alignment_transform.json"
+  metadata_json: "outputs/stage2b_smplerx/stage2b_metadata.json"
 
 stage2c_disentangle:
   sam2_repo_url: "https://github.com/facebookresearch/sam2.git"
