@@ -210,15 +210,88 @@ def discover_exported_mesh(
     return candidates[0]
 
 
+def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
+    """Reconstruct a triangle surface mesh from a 3DGS point cloud (N, 3)."""
+    import numpy as np
+    import trimesh
+    from scipy.spatial import cKDTree
+
+    pts = np.asarray(points, dtype=np.float64)
+    finite_mask = np.isfinite(pts).all(axis=1)
+    pts = pts[finite_mask]
+    if len(pts) < 4:
+        raise ValueError(f"Point cloud has too few finite points ({len(pts)}) for meshing.")
+
+    # Trim extreme far-field outliers (> 99.5th percentile from median)
+    center = np.median(pts, axis=0)
+    dists_center = np.linalg.norm(pts - center, axis=1)
+    cutoff = np.percentile(dists_center, 99.5)
+    inliers = pts[dists_center <= max(cutoff, 1e-4)]
+    if len(inliers) >= 100:
+        pts = inliers
+
+    tree = cKDTree(pts)
+    nn_dists, _ = tree.query(pts, k=min(8, len(pts)))
+    median_nn = float(np.median(nn_dists[:, -1])) if nn_dists.ndim == 2 else 0.01
+
+    bmin = pts.min(axis=0)
+    bmax = pts.max(axis=0)
+    span = np.maximum(bmax - bmin, 1e-4)
+    max_span = float(span.max())
+    pad = 0.06 * max_span
+    origin = bmin - pad
+    extent = span + 2.0 * pad
+    step = float(extent.max()) / float(grid_res - 1)
+    shape = np.maximum(np.ceil(extent / step).astype(int) + 1, 8)
+
+    try:
+        from skimage.measure import marching_cubes
+
+        xs = origin[0] + np.arange(shape[0]) * step
+        ys = origin[1] + np.arange(shape[1]) * step
+        zs = origin[2] + np.arange(shape[2]) * step
+        gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+        grid_pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+
+        # Query unsigned distance field in chunks to keep RAM low
+        udf = np.empty(len(grid_pts), dtype=np.float32)
+        chunk = 250_000
+        for start in range(0, len(grid_pts), chunk):
+            d, _ = tree.query(grid_pts[start : start + chunk], workers=-1)
+            udf[start : start + chunk] = d.astype(np.float32)
+        udf_grid = udf.reshape(tuple(shape))
+
+        iso = max(1.35 * step, 1.6 * median_nn)
+        verts_idx, faces, _, _ = marching_cubes(udf_grid, level=iso)
+        verts_world = origin + verts_idx * step
+        return trimesh.Trimesh(vertices=verts_world, faces=faces, process=True)
+    except ImportError:
+        # Pure-trimesh fallback if scikit-image is unavailable
+        pitch = max(step, 1.5 * median_nn)
+        coords = np.round((pts - origin) / pitch).astype(int)
+        coords = np.unique(coords, axis=0)
+        grid = np.zeros(coords.max(axis=0) + 1, dtype=bool)
+        grid[coords[:, 0], coords[:, 1], coords[:, 2]] = True
+        vg = trimesh.voxel.VoxelGrid(
+            encoding=grid,
+            transform=trimesh.transformations.scale_and_translate(scale=pitch, translate=origin),
+        )
+        return vg.as_boxes()
+
+
 def convert_to_baseline_obj(
     source_mesh_path: Path,
     target_obj_path: Path,
 ) -> Dict[str, Any]:
-    """Load discovered mesh via trimesh, validate geometry, and export baseline_mesh.obj."""
+    """Load discovered LHM mesh or 3DGS PLY via trimesh and export baseline_mesh.obj."""
     import trimesh  # Lazy import so local CPU-only py_compile needs no heavy deps
 
     ensure_dir(target_obj_path.parent)
-    loaded = trimesh.load(str(source_mesh_path), force="mesh")
+    loaded = trimesh.load(str(source_mesh_path), process=False)
+
+    source_type = "triangle_mesh"
+    raw_pointcloud_points: Optional[int] = None
+    preserved_ply: Optional[str] = None
 
     if isinstance(loaded, trimesh.Scene):
         geoms = list(loaded.geometry.values())
@@ -228,11 +301,29 @@ def convert_to_baseline_obj(
     else:
         mesh = loaded
 
-    if not hasattr(mesh, "vertices") or len(mesh.vertices) == 0:
-        raise ValueError(f"Exported mesh has 0 vertices: {source_mesh_path}")
-    if not hasattr(mesh, "faces") or len(mesh.faces) == 0:
+    has_faces = hasattr(mesh, "faces") and mesh.faces is not None and len(mesh.faces) > 0
+    has_verts = hasattr(mesh, "vertices") and mesh.vertices is not None and len(mesh.vertices) > 0
+
+    if not has_verts:
+        raise ValueError(f"Exported geometry has 0 vertices: {source_mesh_path}")
+
+    if not has_faces:
+        # LHM inference_mesh.sh exports a 3D Gaussian Splatting .ply point cloud;
+        # preserve raw .ply and reconstruct a triangle mesh for baseline_mesh.obj.
+        source_type = "3dgs_pointcloud_reconstructed"
+        raw_pointcloud_points = int(len(mesh.vertices))
+        ply_copy = target_obj_path.parent / "baseline_gaussians.ply"
+        shutil.copy2(source_mesh_path, ply_copy)
+        preserved_ply = str(ply_copy.resolve())
+        print(
+            f"[Stage 1] Discovered 3DGS point cloud ({raw_pointcloud_points:,} points). "
+            f"Saved raw PLY -> {ply_copy} and reconstructing triangle mesh..."
+        )
+        mesh = _pointcloud_to_mesh(mesh.vertices)
+
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         raise ValueError(
-            f"Exported mesh has 0 faces (point cloud only?): {source_mesh_path}"
+            f"Reconstructed baseline mesh is empty (V={len(mesh.vertices)}, F={len(mesh.faces)})."
         )
 
     mesh.export(str(target_obj_path))
@@ -240,6 +331,9 @@ def convert_to_baseline_obj(
 
     return {
         "source_mesh": str(source_mesh_path),
+        "source_type": source_type,
+        "preserved_gaussians_ply": preserved_ply,
+        "raw_pointcloud_points": raw_pointcloud_points,
         "output_mesh": str(target_obj_path.resolve()),
         "num_vertices": int(len(mesh.vertices)),
         "num_faces": int(len(mesh.faces)),

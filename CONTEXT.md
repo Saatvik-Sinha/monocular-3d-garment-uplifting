@@ -33,7 +33,7 @@
 * **`src/stage1_baseline_lhm.py`**: Orchestrates LHM (`3DAIGC/LHM-MINI`) in isolated `env_lhm` subprocess:
   * Polls `nvidia-smi` in a background thread (`SubprocessVRAMMonitor`) to capture true child-process peak VRAM on T4.
   * Inspects `LHM/inference_mesh.sh` at runtime (`inspect_inference_mesh_script`) before passing `$2` (staged single-image folder) so no undocumented flags are hallucinated.
-  * Snapshots mesh files before/after execution (`snapshot_mesh_files` / `discover_exported_mesh`) to resolve the upstream Verification Checkpoint on mesh extension, then converts via `trimesh` to `outputs/stage1_lhm/baseline_mesh.obj`.
+  * Snapshots mesh files before/after execution (`snapshot_mesh_files` / `discover_exported_mesh`) to resolve the upstream Verification Checkpoint: LHM `inference_mesh.sh` exports a 3DGS `.ply` point cloud (`exps/meshs/.../subject1.ply`); `convert_to_baseline_obj` copies the raw PLY to `outputs/stage1_lhm/baseline_gaussians.ply` and reconstructs a triangle mesh (`_pointcloud_to_mesh` via `cKDTree` UDF + `marching_cubes`) exported to `outputs/stage1_lhm/baseline_mesh.obj`.
   * Writes `outputs/stage1_lhm/stage1_metadata.json`, `lhm_run.log`, and updates both the Stage Execution Log and Row 1 of the Ablation Table in `report/results_summary.md`.
 * **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `src.utils_io.run_streamed`):
   * **Cell 1.1**: Installs Miniforge3 (if missing) into `/content/miniconda3` and creates `env_lhm` (Python 3.10) using `--override-channels -c conda-forge` (bypassing Anaconda `defaults` ToS errors).
@@ -78,6 +78,7 @@
 * `inspect_inference_mesh_script (L135-L150)` — Inspects `LHM/inference_mesh.sh` for `$2` usage.
 * `snapshot_mesh_files (L153-L165)` — Snapshots existing mesh files before inference.
 * `discover_exported_mesh (L168-L210)` — Locates newly exported mesh file after LHM finishes.
-* `convert_to_baseline_obj (L213-L248)` — Validates & converts discovered mesh to `baseline_mesh.obj` via `trimesh`.
-* `run_stage1_baseline (L251-L393)` — End-to-end Stage 1 runner (pre-creates LHM `pretrained_models/*` subdirs for upstream downloader, runs `inference_mesh.sh`, VRAM monitor, metadata + markdown logger).
-* `main (L396-L414)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `_pointcloud_to_mesh (L213-L279)` — Reconstructs a watertight triangle mesh from LHM's 3DGS `.ply` point cloud (`cKDTree` UDF + `skimage.measure.marching_cubes`, with pure-`trimesh` voxel fallback).
+* `convert_to_baseline_obj (L282-L342)` — Loads discovered mesh or 3DGS PLY (`process=False`), preserves `baseline_gaussians.ply` when face-less, and exports `baseline_mesh.obj`.
+* `run_stage1_baseline (L345-L487)` — End-to-end Stage 1 runner (pre-creates LHM `pretrained_models/*` subdirs, runs `inference_mesh.sh`, VRAM monitor, metadata + markdown logger).
+* `main (L490-L508)` — CLI entrypoint wrapped in `run_with_diagnostics`.
