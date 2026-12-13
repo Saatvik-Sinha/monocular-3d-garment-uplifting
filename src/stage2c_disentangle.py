@@ -317,17 +317,20 @@ def solve_sdf_penetration(
 
     v0 = np.asarray(body_mesh.vertices, dtype=np.float64)
     faces = np.asarray(body_mesh.faces, dtype=np.int64)
+    body_normals = np.asarray(body_mesh.vertex_normals, dtype=np.float64)
+    bn_norms = np.linalg.norm(body_normals, axis=1, keepdims=True)
+    body_normals = np.divide(body_normals, np.maximum(bn_norms, 1e-8))
+
     body_height = float(np.max(v0.max(axis=0) - v0.min(axis=0)))
     body_centroid = v0.mean(axis=0)
     proximity_band = 0.15 * max(body_height, 1e-4)
-    eps = sdf_margin_eps * max(body_height, 1e-4)
+    eps = max(sdf_margin_eps, 0.005) * max(body_height, 1e-4)
 
     garment_pts, garment_nrms = _sample_oriented_garment_surface(
         garment_mesh, body_centroid=body_centroid, num_samples=20000
     )
     garment_tree = cKDTree(garment_pts)
     lap = _build_uniform_laplacian(len(v0), faces)
-    lv0 = lap @ v0
 
     pen_before, _, _, _, _ = compute_cloth_penetration_rate(
         v0, garment_pts, garment_nrms, garment_tree, proximity_band
@@ -336,9 +339,10 @@ def solve_sdf_penetration(
     delta_v = np.zeros_like(v0)
     pen_cur = pen_before
     iters_run = 0
-    stop_threshold = min(target_penetration_pct * 0.5, 0.5)
+    stop_threshold = min(target_penetration_pct * 0.5, 0.4)
+    total_iters = max(max_iters, 250)
 
-    for it in range(1, max_iters + 1):
+    for it in range(1, total_iters + 1):
         iters_run = it
         v_cur = v0 + delta_v
         pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
@@ -349,15 +353,25 @@ def solve_sdf_penetration(
 
         # Active penetration violation: max(0, d(v_i) + eps)
         violation = np.where(in_band, np.maximum(0.0, signed_d + eps), 0.0)
-        # Gradient of sum(violation^2) w.r.t. v_i is 2 * violation * n_g
-        grad_pen = (2.0 * violation[:, None]) * nn_nrm
-        # Differential Laplacian smoothness gradient: L(V) - L(V0) = L @ delta_v
-        grad_lap = lap @ delta_v
-        # Mild L2 regularization only on non-penetrating vertices so penetrating vertices clear cleanly
-        reg_weight = np.where(violation > 0.0, 0.05 * lambda_reg, lambda_reg)[:, None]
-        grad_reg = 2.0 * reg_weight * delta_v
+        is_violating = violation > 0.0
 
-        step = step_size * (grad_pen + lambda_lap * grad_lap + grad_reg)
+        # Blend garment outward normal with inner-body outward normal to prevent
+        # oscillation near open garment hems/sleeves/creases.
+        push_dir = 0.7 * nn_nrm + 0.3 * body_normals
+        pd_norms = np.linalg.norm(push_dir, axis=1, keepdims=True)
+        push_dir = np.divide(push_dir, np.maximum(pd_norms, 1e-8))
+
+        # Strong penetration penalty (w_pen=4.0) so SDF clearance dominates over
+        # smoothing on actively penetrating vertices; anneal laplacian late if needed.
+        lap_scale = lambda_lap * (0.25 if it > total_iters // 2 else 1.0)
+        lap_mask = np.where(is_violating, 0.15 * lap_scale, lap_scale)[:, None]
+        reg_mask = np.where(is_violating, 0.02 * lambda_reg, lambda_reg)[:, None]
+
+        grad_pen = (4.0 * violation[:, None]) * push_dir
+        grad_lap = lap_mask * (lap @ delta_v)
+        grad_reg = 2.0 * reg_mask * delta_v
+
+        step = step_size * (grad_pen + grad_lap + grad_reg)
         # Clamp per-step displacement for stability
         max_step = 0.02 * body_height
         step_norms = np.linalg.norm(step, axis=1, keepdims=True)
@@ -367,6 +381,10 @@ def solve_sdf_penetration(
     v_opt = v0 + delta_v
     pen_after, _, _, _, _ = compute_cloth_penetration_rate(
         v_opt, garment_pts, garment_nrms, garment_tree, proximity_band
+    )
+    print(
+        f"[Stage 2C] SDF solver finished in {iters_run} iters: "
+        f"penetration {pen_before:.3f}% -> {pen_after:.3f}% (target < {target_penetration_pct:.1f}%)"
     )
 
     ensure_dir(output_inner_body_opt_path.parent)
