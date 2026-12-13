@@ -341,6 +341,41 @@ def run_stage2b_smplerx(
     sub_env = build_isolated_env(conda_root=conda_root, env_name=env_name)
     sub_env["PYTHONPATH"] = f"{resolved_smplerx_dir}:{sub_env.get('PYTHONPATH', '')}"
 
+    # Ensure mmdet_faster_rcnn_r50_fpn_coco.py exists under pretrained_models/mmdet/
+    mmdet_dir = ensure_dir(resolved_smplerx_dir / "pretrained_models" / "mmdet")
+    mmdet_cfg = mmdet_dir / "mmdet_faster_rcnn_r50_fpn_coco.py"
+    if not mmdet_cfg.is_file():
+        local_matches = list(resolved_smplerx_dir.rglob("mmdet_faster_rcnn_r50_fpn_coco.py"))
+        if local_matches:
+            shutil.copy2(local_matches[0], mmdet_cfg)
+            print(f"[Stage 2B] Copied mmdet config -> {mmdet_cfg}")
+        else:
+            print("[Stage 2B] Downloading mmdet_faster_rcnn_r50_fpn_coco.py from HuggingFace...")
+            dl_script = (
+                "from huggingface_hub import hf_hub_download; "
+                "import shutil, sys; "
+                "dst = sys.argv[1]; "
+                "candidates = ["
+                "('caizhongang/SMPLer-X', 'mmdet_faster_rcnn_r50_fpn_coco.py'), "
+                "('caizhongang/SMPLer-X', 'mmdet/mmdet_faster_rcnn_r50_fpn_coco.py'), "
+                "('camenduru/SMPLer-X', 'mmdet_faster_rcnn_r50_fpn_coco.py'), "
+                "('camenduru/SMPLer-X', 'pretrained_models/mmdet/mmdet_faster_rcnn_r50_fpn_coco.py')"
+                "]; "
+                "ok = False\n"
+                "for repo, fn in candidates:\n"
+                "    try:\n"
+                "        p = hf_hub_download(repo_id=repo, filename=fn)\n"
+                "        shutil.copy2(p, dst)\n"
+                "        print(f'Downloaded {repo}/{fn} -> {dst}')\n"
+                "        ok = True\n"
+                "        break\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "if not ok:\n"
+                "    sys.exit(1)\n"
+            )
+            subprocess.run(["python", "-c", dl_script, str(mmdet_cfg)], env=sub_env, check=True)
+
     # mmcv-full==1.7.1 passes verify=True to yapf.FormatCode(), removed in yapf>=0.40.2
     yapf_chk = subprocess.run(
         [
