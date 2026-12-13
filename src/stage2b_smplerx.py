@@ -376,6 +376,29 @@ def run_stage2b_smplerx(
             )
             subprocess.run(["python", "-c", dl_script, str(mmdet_cfg)], env=sub_env, check=True)
 
+    # Patch torchgeometry==0.1.2 bool-tensor subtraction (`1 - mask_*`) for PyTorch 1.12
+    tgm_conv = (
+        Path(conda_root)
+        / "envs"
+        / env_name
+        / "lib"
+        / "python3.8"
+        / "site-packages"
+        / "torchgeometry"
+        / "core"
+        / "conversions.py"
+    )
+    if tgm_conv.is_file():
+        tgm_text = tgm_conv.read_text(encoding="utf-8")
+        if "1 - mask_d0_d1" in tgm_text:
+            tgm_text = (
+                tgm_text.replace("1 - mask_d0_d1", "~mask_d0_d1")
+                .replace("1 - mask_d2", "~mask_d2")
+                .replace("1 - mask_d0_nd1", "~mask_d0_nd1")
+            )
+            tgm_conv.write_text(tgm_text, encoding="utf-8")
+            print("[Stage 2B] Patched torchgeometry bool-mask inversion for PyTorch 1.12.")
+
     # mmcv-full==1.7.1 passes verify=True to yapf.FormatCode(), removed in yapf>=0.40.2
     yapf_chk = subprocess.run(
         [
