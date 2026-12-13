@@ -1,0 +1,10 @@
+# Lightweight orchestrator, mesh I/O, and evaluation dependencies.
+# Heavy GPU model dependencies (LHM, TRELLIS, SMPLer-X, SAM 2) are installed
+# inside isolated stage-specific environments on Google Colab (T4).
+trimesh>=4.4.0,<5.0.0
+pyyaml>=6.0,<7.0
+numpy>=1.24.0,<3.0.0
+scipy>=1.11.0,<2.0.0
+pillow>=10.0.0,<12.0.0
+imageio>=2.31.0,<3.0.0
+matplotlib>=3.7.0,<4.0.0

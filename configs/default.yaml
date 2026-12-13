@@ -1,0 +1,84 @@
+# Master configuration for Monocular 3D Human Uplifting — Track B (Garment Disentanglement)
+# Target Hardware: Google Colab Free Tier — NVIDIA T4 (16 GB VRAM, Turing architecture)
+
+project:
+  name: "monocular-3d-garment-uplifting"
+  repo_url_template: "https://{token}@github.com/Saatvik-Sinha/monocular-3d-garment-uplifting.git"
+  colab_root: "/content/monocular-3d-garment-uplifting"
+
+hardware:
+  target_gpu: "NVIDIA T4"
+  vram_total_gb: 16.0
+  max_vram_gb: 15.0
+  total_runtime_budget_min: 20.0
+  use_fp16: true
+  allow_bf16: false  # Turing (T4) lacks hardware bfloat16 acceleration
+  empty_cache_between_stages: true
+
+paths:
+  input_dir: "data/input"
+  default_input_image: "data/input/subject.png"
+  outputs_root: "outputs"
+  stage1_lhm: "outputs/stage1_lhm"
+  stage2a_trellis: "outputs/stage2a_trellis"
+  stage2b_smplerx: "outputs/stage2b_smplerx"
+  stage2c_disentangle: "outputs/stage2c_disentangle"
+  results_markdown: "report/results_summary.md"
+
+environments:
+  lhm: "env_lhm"          # Python 3.10, CUDA 11.8/12.1
+  trellis: "trellis"      # Python >= 3.8, PyTorch 2.4.0, CUDA 11.8/12.2
+  smplerx: "smplerx"      # Python 3.8, PyTorch 1.12.0, CUDA 11.3, mmcv-full==1.7.1
+  sam2: "env_sam2"        # Python >= 3.10, PyTorch >= 2.5.1, CUDA 12.1/12.4
+
+stage1_lhm:
+  repo_url: "https://github.com/aigc3d/LHM.git"
+  checkpoint: "3DAIGC/LHM-MINI"
+  hf_cache_dir: "./pretrained_models/huggingface"
+  low_vram_mode: true
+  # Verification Checkpoint: upstream LHM_prior_model.tar URL was redacted in source docs
+  prior_model_archive_url: ""
+  arcface_weights_url: "https://virutalbuy-public.oss-cn-hangzhou.aliyuncs.com/share/aigc3d/data/LHM/arcface_resnet18.pth"
+  output_mesh: "outputs/stage1_lhm/baseline_mesh.obj"
+
+stage2a_trellis:
+  repo_url: "https://github.com/microsoft/TRELLIS.git"
+  checkpoint: "microsoft/TRELLIS-image-large"
+  attn_backend: "xformers"   # Mandatory on T4 (no flash-attn on Turing)
+  spconv_algo: "native"
+  use_flash_attn: false
+  seed: 1
+  simplify: 0.95
+  texture_size: 1024
+  output_glb: "outputs/stage2a_trellis/trellis_full.glb"
+  output_obj: "outputs/stage2a_trellis/trellis_full.obj"
+
+stage2b_smplerx:
+  # Verification Checkpoint: set SMPLERX_REPO_URL before running Stage 2B on Colab
+  repo_url: ""
+  checkpoint: "smpler_x_s32.pth.tar"
+  alt_checkpoint: "smpler_x_b32.pth.tar"
+  input_resolution: [512, 384]  # [H, W]
+  output_inner_body: "outputs/stage2b_smplerx/inner_body.obj"
+  alignment_transform: "outputs/stage2b_smplerx/alignment_transform.json"
+
+stage2c_disentangle:
+  sam2_repo_url: "https://github.com/facebookresearch/sam2.git"
+  sam2_checkpoint: "sam2.1_hiera_tiny.pt"
+  sam2_alt_checkpoint: "sam2.1_hiera_small.pt"
+  sam2_dtype: "float16"  # Replaced official bfloat16 for T4
+  output_mask: "outputs/stage2c_disentangle/garment_mask.png"
+  output_garment_obj: "outputs/stage2c_disentangle/garment_layer.obj"
+  output_inner_body_opt: "outputs/stage2c_disentangle/inner_body_opt.obj"
+  penetration_solver:
+    target_penetration_pct: 1.0  # Must be strictly < 1.0%
+    sdf_margin_eps: 0.002
+    lambda_reg: 1.0
+    lambda_lap: 0.5
+    max_iters: 150
+    step_size: 0.1
+
+stage3_eval:
+  penetration_threshold_pct: 1.0  # Must be strictly < 1.0%
+  identity_yaw_angles_deg: [-30, -15, 15, 30]
+  optional_gt_mesh: null
