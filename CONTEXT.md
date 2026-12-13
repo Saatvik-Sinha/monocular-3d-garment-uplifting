@@ -79,5 +79,5 @@
 * `snapshot_mesh_files (L153-L165)` — Snapshots existing mesh files before inference.
 * `discover_exported_mesh (L168-L210)` — Locates newly exported mesh file after LHM finishes.
 * `convert_to_baseline_obj (L213-L248)` — Validates & converts discovered mesh to `baseline_mesh.obj` via `trimesh`.
-* `run_stage1_baseline (L251-L380)` — End-to-end Stage 1 runner, VRAM monitor, metadata + markdown logger.
-* `main (L383-L401)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `run_stage1_baseline (L251-L393)` — End-to-end Stage 1 runner (pre-creates LHM `pretrained_models/*` subdirs for upstream downloader, runs `inference_mesh.sh`, VRAM monitor, metadata + markdown logger).
+* `main (L396-L414)` — CLI entrypoint wrapped in `run_with_diagnostics`.

@@ -282,6 +282,19 @@ def run_stage1_baseline(
     print(f"[Stage 1] Verified entrypoint: {script_info['script_path']}")
     print(f"[Stage 1] Input image: {resolved_input} -> staged at {staged_image}")
 
+    # Pre-create LHM pretrained_models subdirectories expected by LHM's auto-downloader
+    # (upstream download_utils.download_file opens target files without mkdir -p).
+    for subdir in (
+        "dense_sample_points",
+        "gagatracker",
+        "human_model_files",
+        "sam2",
+        "sapiens",
+        "voxel_grid",
+        "huggingface",
+    ):
+        ensure_dir(resolved_lhm_dir / "pretrained_models" / subdir)
+
     sub_env = build_isolated_env(conda_root=conda_root, env_name=env_name)
     cmd = ["bash", "./inference_mesh.sh", resolved_model]
     if script_info["uses_arg2"]:
