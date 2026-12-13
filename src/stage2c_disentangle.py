@@ -238,17 +238,24 @@ def _sample_oriented_garment_surface(
     body_centroid: Any,
     num_samples: int = 20000,
 ) -> Tuple[Any, Any]:
-    """Sample dense surface points and outward-oriented unit normals on ``garment_mesh``."""
+    """Deterministically sample garment surface points (vertices + centroids + edge midpoints) and outward normals."""
     import numpy as np
 
-    pts, face_idx = garment_mesh.sample(num_samples, return_index=True)
-    normals = np.asarray(garment_mesh.face_normals[face_idx], dtype=np.float64)
-
-    # Combine with original vertices + vertex normals for sharp boundary coverage
-    v_pts = np.asarray(garment_mesh.vertices, dtype=np.float64)
+    verts = np.asarray(garment_mesh.vertices, dtype=np.float64)
+    faces = np.asarray(garment_mesh.faces, dtype=np.int64)
+    f_nrm = np.asarray(garment_mesh.face_normals, dtype=np.float64)
     v_nrm = np.asarray(garment_mesh.vertex_normals, dtype=np.float64)
-    all_pts = np.vstack([pts, v_pts])
-    all_nrm = np.vstack([normals, v_nrm])
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    centroids = (v0 + v1 + v2) / 3.0
+    m01 = 0.5 * (v0 + v1)
+    m12 = 0.5 * (v1 + v2)
+    m20 = 0.5 * (v2 + v0)
+
+    all_pts = np.vstack([verts, centroids, m01, m12, m20])
+    all_nrm = np.vstack([v_nrm, f_nrm, f_nrm, f_nrm, f_nrm])
 
     norms = np.linalg.norm(all_nrm, axis=1, keepdims=True)
     all_nrm = np.divide(all_nrm, np.maximum(norms, 1e-8))

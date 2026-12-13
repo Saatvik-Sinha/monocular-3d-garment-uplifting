@@ -137,10 +137,10 @@
 ### `src/stage2c_disentangle.py`
 * `_run_sam2_worker (L42-L123)` — Isolated SAM 2 worker in `env_sam2` (`fp16` autocast) -> `garment_mask.png`.
 * `project_mask_to_garment_mesh (L126-L214)` — Projects `trellis_full.obj` onto `garment_mask.png` -> `garment_layer.obj`.
-* `_build_uniform_laplacian (L217-L233)`, `_sample_oriented_garment_surface (L236-L260)`, `compute_cloth_penetration_rate (L263-L287)` — SDF and sparse Laplacian primitives.
-* `solve_sdf_penetration (L290-L406)` — Vectorized SDF + L2 + annealed Laplacian penetration solver with blended inward normals (`< 1.0%`) -> `inner_body_opt.obj`.
-* `run_stage2c_disentangle (L409-L569)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
-* `main (L572-L606)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
+* `_build_uniform_laplacian (L217-L233)`, `_sample_oriented_garment_surface (L236-L267)` (deterministic vertices + centroids + edge midpoints), `compute_cloth_penetration_rate (L270-L294)` — SDF and sparse Laplacian primitives.
+* `solve_sdf_penetration (L297-L413)` — Vectorized SDF + L2 + annealed Laplacian penetration solver with blended inward normals (`< 1.0%`) -> `inner_body_opt.obj`.
+* `run_stage2c_disentangle (L416-L576)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L579-L613)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
 
 ### `src/evaluate.py`
 * `_load_trimesh (L39-L51)`, `extract_foreground_mask (L54-L110)`, `_rotate_y_axis (L113-L126)` — Mesh loading and foreground extraction.
