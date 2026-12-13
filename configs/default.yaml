@@ -39,8 +39,8 @@ stage1_lhm:
   checkpoint: "3DAIGC/LHM-MINI"
   hf_cache_dir: "./pretrained_models/huggingface"
   low_vram_mode: true
-  # Verification Checkpoint: upstream LHM_prior_model.tar URL was redacted in source docs
-  prior_model_archive_url: ""
+  # Verified from github.com/aigc3d/LHM official setup instructions
+  prior_model_archive_url: "https://virutalbuy-public.oss-cn-hangzhou.aliyuncs.com/share/aigc3d/data/LHM/LHM_prior_model.tar"
   arcface_weights_url: "https://virutalbuy-public.oss-cn-hangzhou.aliyuncs.com/share/aigc3d/data/LHM/arcface_resnet18.pth"
   output_mesh: "outputs/stage1_lhm/baseline_mesh.obj"
   metadata_json: "outputs/stage1_lhm/stage1_metadata.json"

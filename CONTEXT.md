@@ -38,7 +38,7 @@
 * **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `src.utils_io.run_streamed`):
   * **Cell 1.1**: Installs Miniforge3 (if missing) into `/content/miniconda3` and creates `env_lhm` (Python 3.10) using `--override-channels -c conda-forge` (bypassing Anaconda `defaults` ToS errors).
   * **Cell 1.2**: Clones `aigc3d/LHM`, installs matching `cuda-toolkit=12.1.1` + `gcc_linux-64=11.4.0` + `gxx_linux-64=11.4.0` inside `env_lhm` (fixing Colab Ubuntu 24.04 GCC 13 / glibc 2.39 `_Float32` errors with CUDA 12.1 `nvcc`), symlinks `gcc/g++/cc/c++` and `targets/x86_64-linux/include` into `env_lhm`, sets `CC`/`CXX`/`CUDAHOSTCXX`/`NVCC_PREPEND_FLAGS=-ccbin`, `PIP_NO_BUILD_ISOLATION=1`, `TORCH_CUDA_ARCH_LIST=7.5`, `FORCE_CUDA=1`, `MAX_JOBS=2`, runs `install_cu121.sh`, and verbosely builds any missing CUDA extension (`simple_knn`, `diff_gaussian_rasterization`, `pytorch3d`) before verifying imports.
-  * **Cell 1.3**: Handles optional `LHM_PRIOR_MODEL_URL`, downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
+  * **Cell 1.3**: Downloads & smart-extracts verified `LHM_prior_model.tar` (verifying `pretrained_models/gagatracker/vgghead/vgg_heads_l.trcd`), downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
   * **Cell 1.4**: Executes `run_stage1_baseline()`, verifies `outputs/stage1_lhm/baseline_mesh.obj`, and prints `report/results_summary.md`.
 
 ---
