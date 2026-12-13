@@ -80,19 +80,24 @@ stage2b_smplerx:
 
 stage2c_disentangle:
   sam2_repo_url: "https://github.com/facebookresearch/sam2.git"
+  sam2_dir: "/content/third_party/sam2"
+  conda_root: "/content/miniconda3"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_t.yaml"
   sam2_checkpoint: "sam2.1_hiera_tiny.pt"
+  sam2_checkpoint_url: "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
   sam2_alt_checkpoint: "sam2.1_hiera_small.pt"
   sam2_dtype: "float16"  # Replaced official bfloat16 for T4
   output_mask: "outputs/stage2c_disentangle/garment_mask.png"
   output_garment_obj: "outputs/stage2c_disentangle/garment_layer.obj"
   output_inner_body_opt: "outputs/stage2c_disentangle/inner_body_opt.obj"
+  metadata_json: "outputs/stage2c_disentangle/stage2c_metadata.json"
   penetration_solver:
     target_penetration_pct: 1.0  # Must be strictly < 1.0%
     sdf_margin_eps: 0.002
-    lambda_reg: 1.0
-    lambda_lap: 0.5
+    lambda_reg: 0.05
+    lambda_lap: 0.25
     max_iters: 150
-    step_size: 0.1
+    step_size: 0.35
 
 stage3_eval:
   penetration_threshold_pct: 1.0  # Must be strictly < 1.0%

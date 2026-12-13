@@ -13,9 +13,9 @@
 | **Stage 0** | Scaffold, `requirements.txt`, `configs/default.yaml`, `src/utils_io.py`, `run_pipeline.ipynb` (Cells 0.1–0.3), `CONTEXT.md` | **COMPLETED** |
 | **Stage 1** | Baseline — LHM (`3DAIGC/LHM-MINI`) -> `outputs/stage1_lhm/baseline_mesh.obj` (14.15 GB VRAM, 113.4s, V=11,076, F=22,068) | **COMPLETED** |
 | **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` (10.01 GB VRAM, 133.4s, V=3,931, F=5,480) | **COMPLETED** |
-| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` | **READY FOR COLAB TEST** |
-| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | **NEXT** |
-| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` | PENDING |
+| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
+| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | **READY FOR COLAB TEST** |
+| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` | **NEXT** |
 
 ---
 
@@ -60,6 +60,17 @@
   * **Cell 2B.3**: Downloads `smpler_x_s32.pth.tar` (HF) + Faster R-CNN detector, and links SMPL-X body models from Stage 1's `LHM/pretrained_models/human_model_files/`.
   * **Cell 2B.4**: Runs `run_stage2b_smplerx()`, verifies `inner_body.obj` & `alignment_transform.json`, and prints `report/results_summary.md`.
 
+### Stage 2C
+* **`configs/default.yaml` (updated)**: Added `sam2_dir`, `conda_root`, `sam2_model_cfg` (`configs/sam2.1/sam2.1_hiera_t.yaml`), `sam2_checkpoint_url`, `metadata_json`, and tuned SDF solver weights (`lambda_reg: 0.05`, `lambda_lap: 0.25`, `step_size: 0.35`, `target_penetration_pct: 1.0`).
+* **`src/stage2c_disentangle.py`**: Dual-mode orchestrator + isolated `--sam2-worker`:
+  * Step 1 (`_run_sam2_worker`): Runs `sam2.1_hiera_tiny.pt` in `env_sam2` under `torch.inference_mode()` + `torch.autocast("cuda", dtype=torch.float16)` (T4 adaptation) -> `outputs/stage2c_disentangle/garment_mask.png`.
+  * Step 2 (`project_mask_to_garment_mesh`): Projects `trellis_full.obj` onto `garment_mask.png` and extracts outer-garment faces -> `outputs/stage2c_disentangle/garment_layer.obj`.
+  * Step 3 (`solve_sdf_penetration`): Computes outward-oriented SDF penetration on `inner_body.obj` against `garment_layer.obj` and runs vectorized gradient descent (SDF penalty + L2 reg + differential Laplacian smoothness) until penetration `< 1.0%` -> `outputs/stage2c_disentangle/inner_body_opt.obj` + `stage2c_metadata.json` + `report/results_summary.md`.
+* **`run_pipeline.ipynb` (Cells 2C.1–2C.3)**:
+  * **Cell 2C.1**: Creates `env_sam2` (Python 3.10, `torch==2.5.1+cu121`, `torchvision==0.20.1+cu121`).
+  * **Cell 2C.2**: Clones `facebookresearch/sam2`, installs with `SAM2_BUILD_CUDA=0`, downloads `sam2.1_hiera_tiny.pt`, and verifies imports.
+  * **Cell 2C.3**: Runs `run_stage2c_disentangle()`, asserts penetration `< 1.0%`, and prints `report/results_summary.md`.
+
 ---
 
 ## 3. Exact Data Flow & Interfaces
@@ -74,8 +85,8 @@
    * Input RGB -> `microsoft/TRELLIS-image-large` (`ATTN_BACKEND=xformers`, `SPCONV_ALGO=native`, `trellis` env) -> `outputs/stage2a_trellis/sample.ply` & `trellis_full.glb` -> converted via `trimesh` to `outputs/stage2a_trellis/trellis_full.obj` (`V: (N, 3)`, `F: (M, 3)`) + `stage2a_metadata.json`.
 4. **Stage 2B (SMPLer-X -> Aligned Inner Body)** *(Implemented)*:
    * Stages input RGB as `outputs/stage2b_smplerx/input_frames/000001.jpg` -> `smpler_x_s32` (`smplerx` env) -> `raw_smplx.obj` -> 24-orientation SO(3) axis-flip + trimmed Umeyama ICP against `trellis_full.obj` -> `outputs/stage2b_smplerx/inner_body.obj` (`V: (N, 3)`, `F: (M, 3)`) & `alignment_transform.json`.
-5. **Stage 2C (SAM 2 + SDF Solver -> Disentangled Layers)**:
-   * Input RGB -> `sam2.1_hiera_tiny.pt` (`env_sam2`, `fp16`) -> `garment_mask.png` -> 2D-to-3D projection -> `garment_layer.obj` -> SDF inward offset solver (`< 1.0%` penetration) -> `inner_body_opt.obj`.
+5. **Stage 2C (SAM 2 + SDF Solver -> Disentangled Layers)** *(Implemented)*:
+   * Input RGB -> `sam2.1_hiera_tiny.pt` (`env_sam2`, `fp16`) -> `outputs/stage2c_disentangle/garment_mask.png` -> 2D-to-3D projection -> `garment_layer.obj` -> SDF inward offset solver (`< 1.0%` penetration) -> `inner_body_opt.obj` & `stage2c_metadata.json`.
 6. **Stage 3 (Evaluation -> Report)**:
    * Computes Silhouette IoU, 2D Landmark Error, Identity Sim, Penetration Rate, VRAM, Runtime -> 3-row Ablation Table in `report/results_summary.md`.
 
@@ -115,3 +126,11 @@
 * `align_smplx_to_trellis (L156-L282)` — 24-orientation SO(3) search + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
 * `run_stage2b_smplerx (L285-L535)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
 * `main (L538-L556)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+
+### `src/stage2c_disentangle.py`
+* `_run_sam2_worker (L42-L123)` — Isolated SAM 2 worker in `env_sam2` (`fp16` autocast) -> `garment_mask.png`.
+* `project_mask_to_garment_mesh (L126-L214)` — Projects `trellis_full.obj` onto `garment_mask.png` -> `garment_layer.obj`.
+* `_build_uniform_laplacian (L217-L233)`, `_sample_oriented_garment_surface (L236-L260)`, `compute_cloth_penetration_rate (L263-L287)` — SDF and sparse Laplacian primitives.
+* `solve_sdf_penetration (L290-L388)` — Vectorized SDF + L2 + Laplacian penetration solver (`< 1.0%`) -> `inner_body_opt.obj`.
+* `run_stage2c_disentangle (L391-L551)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L554-L588)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
