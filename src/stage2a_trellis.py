@@ -75,7 +75,9 @@ def _run_trellis_worker(
     pipeline.cuda()
 
     print(f"[TRELLIS Worker] Running image-to-3D diffusion on {input_image.name} (seed={seed})...")
-    with torch.inference_mode():
+    # Use torch.no_grad() (not torch.inference_mode()) so output tensors remain usable
+    # by postprocessing_utils.to_glb()'s autograd-based texture baking / rasterizer.
+    with torch.no_grad():
         outputs = pipeline.run(image, seed=seed)
 
     gaussian_obj = (

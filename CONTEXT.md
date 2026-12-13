@@ -94,7 +94,7 @@
 * `main (L490-L508)` — CLI entrypoint wrapped in `run_with_diagnostics`.
 
 ### `src/stage2a_trellis.py`
-* `_run_trellis_worker (L39-L112)` — Isolated worker inside `trellis` env running `TrellisImageTo3DPipeline`, freeing pipeline VRAM before `to_glb`, exporting `trellis_full.glb` & `sample.ply`.
-* `convert_glb_to_obj (L115-L151)` — Validates `trellis_full.glb` via `trimesh` and exports `trellis_full.obj`.
-* `run_stage2a_trellis (L154-L294)` — End-to-end Stage 2A runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
-* `main (L297-L337)` — CLI entrypoint supporting orchestrator and `--worker` modes.
+* `_run_trellis_worker (L39-L114)` — Isolated worker inside `trellis` env running `TrellisImageTo3DPipeline` under `torch.no_grad()`, freeing pipeline VRAM before `to_glb`, exporting `trellis_full.glb` & `sample.ply`.
+* `convert_glb_to_obj (L117-L153)` — Validates `trellis_full.glb` via `trimesh` and exports `trellis_full.obj`.
+* `run_stage2a_trellis (L156-L296)` — End-to-end Stage 2A runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L299-L339)` — CLI entrypoint supporting orchestrator and `--worker` modes.
