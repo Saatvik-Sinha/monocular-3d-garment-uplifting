@@ -392,6 +392,21 @@ def solve_sdf_penetration(
         scale = np.minimum(1.0, max_step / np.maximum(step_norms, 1e-12))
         delta_v -= step * scale
 
+    # Phase 2 (Exact clearance polish): if a small residual (< ~2%) of rim/shoulder
+    # vertices remain slightly protruding after smooth optimization, project only
+    # those active vertices directly inward along -nn_nrm until < stop_threshold.
+    for polish_it in range(1, 101):
+        v_cur = v0 + delta_v
+        pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
+            v_cur, garment_pts, garment_nrms, garment_tree, proximity_band
+        )
+        if pen_cur < stop_threshold:
+            break
+        iters_run += 1
+        viol = np.where(in_band, np.maximum(0.0, signed_d + eps), 0.0)
+        push = np.minimum(0.65 * viol, 0.015 * body_height)[:, None] * nn_nrm
+        delta_v -= push
+
     v_opt = v0 + delta_v
     pen_after, _, _, _, _ = compute_cloth_penetration_rate(
         v_opt, garment_pts, garment_nrms, garment_tree, proximity_band
