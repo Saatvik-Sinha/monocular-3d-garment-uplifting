@@ -15,7 +15,8 @@
 | **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` (10.01 GB VRAM, 133.4s, V=3,931, F=5,480) | **COMPLETED** |
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
-| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 46.94% -> 0.31%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
+| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 59.55% -> 0.21%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
+| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1) across all 11 subjects (`subject1.jpg`..`subject11.jpg`) | **READY FOR COLAB TEST** |
 
 ---
 
@@ -77,6 +78,9 @@
   * Includes optional 3D GT hook (`evaluate_against_3d_gt`: Chamfer, point-to-surface, normal error).
   * Aggregates Peak VRAM & runtime across all stage metadata JSONs, populates all 3 rows of the Ablation Table in `report/results_summary.md`, writes `report/eval_metrics.json`, and saves a 5-panel visual comparison grid to `report/ablation_renders.png`.
 * **`run_pipeline.ipynb` (Cell 3.1)**: Runs `run_stage3_evaluation()` wrapped in `run_with_diagnostics()`, asserts `< 1.0%` penetration, `<= 15.0 GB` VRAM, `< 20.0 min` total runtime, prints `report/results_summary.md`, and displays `report/ablation_renders.png` inline.
+
+### Batch Evaluation (All 11 Subjects)
+* **`src/batch_evaluate.py`** & **`run_pipeline.ipynb` (Cell 4.1)**: Resume-safe runner over naturally sorted `data/input/subject1.jpg`..`subject11.jpg`. Archives per-subject meshes/metrics/renders under `outputs/batch/<subject_id>/`, computes Mean +/- Std across all completed subjects, and outputs `report/batch_results_summary.md`, `report/batch_summary.json`, and `report/batch_ablation_grid.png`.
 
 ---
 
@@ -152,3 +156,9 @@
 * `_read_json_if_exists (L425-L429)`, `_save_ablation_figure (L432-L465)` — Metadata loader and 5-panel visual comparison figure.
 * `run_stage3_evaluation (L468-L713)` — Populates 3-row Ablation Table, `report/eval_metrics.json`, and `report/ablation_renders.png` (locks LHM baseline to front T-pose view).
 * `main (L716-L730)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+
+### `src/batch_evaluate.py`
+* `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)` — Naturally sorted input image discovery.
+* `_archive_subject_outputs (L75-L102)`, `_run_single_subject (L105-L130)` — Per-subject Stages 1–3 runner & archival to `outputs/batch/<subject_id>/`.
+* `_mean_std (L133-L145)`, `_build_batch_markdown (L148-L218)`, `_stack_ablation_gallery (L221-L250)` — Aggregate Mean +/- Std tables and stacked gallery image.
+* `run_batch_evaluation (L253-L368)`, `main (L371-L389)` — Resume-safe batch orchestrator & CLI entrypoint.
