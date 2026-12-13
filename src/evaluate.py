@@ -501,16 +501,17 @@ def run_stage3_evaluation(
         m_garment = _load_trimesh(garment_obj)
         m_inner_after = _load_trimesh(inner_after_obj)
 
-        # Pick best front-facing yaw (0, 90, 180, 270 deg) maximizing Silhouette IoU
+        # Pick best front-facing yaw maximizing Silhouette IoU (or fixed yaws when specified)
         def _eval_variant(
             label: str,
             mesh_layers: Sequence[Tuple[Any, Tuple[int, int, int]]],
+            candidate_yaws: Sequence[float] = (0.0, 90.0, 180.0, 270.0),
         ) -> Tuple[Dict[str, float], Any]:
             best_iou = -1.0
-            best_yaw = 0.0
+            best_yaw = float(candidate_yaws[0])
             best_render = None
             best_mask = None
-            for cand_yaw in (0.0, 90.0, 180.0, 270.0):
+            for cand_yaw in candidate_yaws:
                 r_rgb, r_mask = render_mesh_orthographic(
                     mesh_layers, image_size=(384, 384), yaw_deg=cand_yaw, flip_up=True
                 )
@@ -543,9 +544,11 @@ def run_stage3_evaluation(
                 best_render,
             )
 
+        # Keep LHM T-pose on its canonical front view (0/180 deg) instead of 90-deg side profile
         v1_metrics, r_v1 = _eval_variant(
             "1. Baseline (LHM-MINI)",
             [(m_baseline, (130, 170, 215))],
+            candidate_yaws=(0.0, 180.0),
         )
         v2_metrics, r_v2 = _eval_variant(
             "2. TRELLIS + SMPLer-X (Before Fix)",

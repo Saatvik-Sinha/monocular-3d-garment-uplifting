@@ -15,7 +15,7 @@
 | **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` (10.01 GB VRAM, 133.4s, V=3,931, F=5,480) | **COMPLETED** |
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
-| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` | **READY FOR COLAB TEST** |
+| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 46.94% -> 0.31%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
 
 ---
 
@@ -130,9 +130,9 @@
 * `stage_single_frame_input (L47-L59)` — Stages RGB image as `000001.jpg` for SMPLer-X.
 * `discover_smplerx_params (L62-L72)` — Globs exported `.npz`/`.pkl` SMPL-X params.
 * `_generate_canonical_rotations (L75-L87)`, `_bbox_iou_3d (L90-L105)`, `_symmetric_chamfer (L108-L116)`, `_umeyama_similarity (L119-L142)`, `_subsample_points (L145-L153)` — Pure NumPy/SciPy 3D alignment primitives.
-* `align_smplx_to_trellis (L156-L292)` — Upright-preserving 4-yaw canonical search (maps SMPLer-X `-Y` up -> TRELLIS `+Y` up) + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
-* `run_stage2b_smplerx (L295-L545)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
-* `main (L548-L566)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `align_smplx_to_trellis (L156-L312)` — Bbox-centered upright 4-yaw canonical search + height-locked trimmed Umeyama ICP (scale clamped `[0.94, 1.03]`, vertical midpoint anchored) -> `inner_body.obj` & `alignment_transform.json`.
+* `run_stage2b_smplerx (L315-L565)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
+* `main (L568-L586)` — CLI entrypoint wrapped in `run_with_diagnostics`.
 
 ### `src/stage2c_disentangle.py`
 * `_run_sam2_worker (L42-L123)` — Isolated SAM 2 worker in `env_sam2` (`fp16` autocast) -> `garment_mask.png`.
@@ -150,5 +150,5 @@
 * `_crop_face_region (L316-L336)`, `compute_multiview_identity_similarity (L339-L394)` — Multi-view identity similarity (Eq. 1).
 * `evaluate_against_3d_gt (L397-L422)` — Optional 3D GT Chamfer / P2S / normal error hook.
 * `_read_json_if_exists (L425-L429)`, `_save_ablation_figure (L432-L465)` — Metadata loader and 5-panel visual comparison figure.
-* `run_stage3_evaluation (L468-L710)` — Populates 3-row Ablation Table, `report/eval_metrics.json`, and `report/ablation_renders.png`.
-* `main (L713-L727)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `run_stage3_evaluation (L468-L713)` — Populates 3-row Ablation Table, `report/eval_metrics.json`, and `report/ablation_renders.png` (locks LHM baseline to front T-pose view).
+* `main (L716-L730)` — CLI entrypoint wrapped in `run_with_diagnostics`.

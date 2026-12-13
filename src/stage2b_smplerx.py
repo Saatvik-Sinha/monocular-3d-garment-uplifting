@@ -184,17 +184,19 @@ def align_smplx_to_trellis(
     if len(v_src_orig) == 0 or len(v_tgt) == 0:
         raise ValueError("Source SMPL-X or target TRELLIS mesh has 0 vertices.")
 
-    # Step 1: Centroid & unit-height normalization
-    src_centroid = v_src_orig.mean(axis=0)
-    tgt_centroid = v_tgt.mean(axis=0)
+    # Step 1: Bounding-box center & full-body height normalization
+    # (Using bbox midpoint rather than vertex mean prevents dense skirts/coats from
+    # pulling the SMPL-X head downward relative to the TRELLIS head/feet.)
+    src_bbox_center = 0.5 * (v_src_orig.max(axis=0) + v_src_orig.min(axis=0))
+    tgt_bbox_center = 0.5 * (v_tgt.max(axis=0) + v_tgt.min(axis=0))
     src_height = float(np.max(v_src_orig.max(axis=0) - v_src_orig.min(axis=0)))
     tgt_height = float(np.max(v_tgt.max(axis=0) - v_tgt.min(axis=0)))
     if src_height < 1e-8 or tgt_height < 1e-8:
         raise ValueError(f"Degenerate mesh height: src={src_height}, tgt={tgt_height}")
 
     base_scale = tgt_height / src_height
-    v_src_centered = (v_src_orig - src_centroid) * base_scale
-    v_tgt_centered = v_tgt - tgt_centroid
+    v_src_centered = (v_src_orig - src_bbox_center) * base_scale
+    v_tgt_centered = v_tgt - tgt_bbox_center
 
     # Step 2: Upright-preserving canonical yaw search (4 rotations around upright axis).
     # SMPLer-X exports in OpenCV camera space (-Y = up, head at min Y), whereas
@@ -234,12 +236,16 @@ def align_smplx_to_trellis(
     # Initialize cumulative similarity transform: v_aligned = s * (R @ v_orig) + t
     cum_scale = base_scale
     cum_rot = best_rot.copy()
-    cum_trans = tgt_centroid - cum_scale * (cum_rot @ src_centroid)
+    cum_trans = tgt_bbox_center - cum_scale * (cum_rot @ src_bbox_center)
 
-    # Step 3: Trimmed Similarity ICP refinement on closest non-garment correspondences
+    # Step 3: Trimmed Similarity ICP refinement with head-to-feet height lock
+    # Clamping scale within [0.94, 1.03] of full-body height and keeping vertical
+    # bbox center anchored prevents flared skirts from pulling SMPL-X downward.
     tree_tgt_full = cKDTree(v_tgt)
     cur_verts = (cum_scale * (v_src_orig @ cum_rot.T)) + cum_trans
     prev_err = float("inf")
+    min_scale = 0.94 * base_scale
+    max_scale = 1.03 * base_scale
 
     for _ in range(icp_iters):
         cur_sub = _subsample_points(cur_verts, max_points=3000)
@@ -250,18 +256,32 @@ def align_smplx_to_trellis(
         s_step, r_step, t_step = _umeyama_similarity(
             cur_sub[keep_indices], v_tgt[nn_idx[keep_indices]]
         )
-        cum_scale = cum_scale * s_step
+        new_scale = float(np.clip(cum_scale * s_step, min_scale, max_scale))
+        effective_s_step = new_scale / max(cum_scale, 1e-12)
+        cum_scale = new_scale
         cum_rot = r_step @ cum_rot
-        cum_trans = s_step * (r_step @ cum_trans) + t_step
+        cum_trans = effective_s_step * (r_step @ cum_trans) + t_step
 
+        # Re-anchor vertical bbox midpoint to TRELLIS head-to-feet vertical span
         cur_verts = (cum_scale * (v_src_orig @ cum_rot.T)) + cum_trans
+        cur_up_mid = 0.5 * (cur_verts[:, tgt_up_axis].max() + cur_verts[:, tgt_up_axis].min())
+        tgt_up_mid = float(tgt_bbox_center[tgt_up_axis])
+        up_drift = cur_up_mid - tgt_up_mid
+        max_drift = 0.03 * tgt_height
+        if abs(up_drift) > max_drift:
+            correction = up_drift - np.sign(up_drift) * max_drift
+            cum_trans[tgt_up_axis] -= correction
+            cur_verts[:, tgt_up_axis] -= correction
+
         mean_err = float(np.mean(dists[keep_indices]))
         if abs(prev_err - mean_err) < 1e-5:
             break
         prev_err = mean_err
 
     final_chamfer = _symmetric_chamfer(
-        _subsample_points(cur_verts, 2000), tgt_sub + tgt_centroid, cKDTree(tgt_sub + tgt_centroid)
+        _subsample_points(cur_verts, 2000),
+        tgt_sub + tgt_bbox_center,
+        cKDTree(tgt_sub + tgt_bbox_center),
     )
     final_iou = _bbox_iou_3d(cur_verts, v_tgt)
 
