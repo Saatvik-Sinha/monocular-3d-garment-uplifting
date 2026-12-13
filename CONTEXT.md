@@ -37,7 +37,7 @@
   * Writes `outputs/stage1_lhm/stage1_metadata.json`, `lhm_run.log`, and updates both the Stage Execution Log and Row 1 of the Ablation Table in `report/results_summary.md`.
 * **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `src.utils_io.run_streamed`):
   * **Cell 1.1**: Installs Miniforge3 (if missing) into `/content/miniconda3` and creates `env_lhm` (Python 3.10) using `--override-channels -c conda-forge` (bypassing Anaconda `defaults` ToS errors).
-  * **Cell 1.2**: Clones `aigc3d/LHM`, installs matching `cuda-toolkit=12.1.1` (`nvidia/label/cuda-12.1.1`) inside `env_lhm` with `CUDA_HOME`/`CUDACXX` pointing to `env_lhm` (fixing Colab system `nvcc` 12.5+ vs `torch+cu121` mismatch), pins `pip<25.3`, `setuptools<70`, `wheel`, `ninja`, `cython`, sets `PIP_NO_BUILD_ISOLATION=1`, `TORCH_CUDA_ARCH_LIST=7.5`, `FORCE_CUDA=1`, `MAX_JOBS=2` (and `NVCC_APPEND_FLAGS=-allow-unsupported-compiler` if `g++>=13`), runs `install_cu121.sh`, and verifies imports before writing `.lhm_env_installed`.
+  * **Cell 1.2**: Clones `aigc3d/LHM`, installs matching `cuda-toolkit=12.1.1` inside `env_lhm`, symlinks `targets/x86_64-linux/include` into `CUDA_HOME/include` (so `torch.utils.cpp_extension` finds `cuda_runtime.h`), pins `pip<25.3`, `setuptools<70`, `wheel`, `ninja`, `cython`, sets `PIP_NO_BUILD_ISOLATION=1`, `TORCH_CUDA_ARCH_LIST=7.5`, `FORCE_CUDA=1`, `MAX_JOBS=2` (and `NVCC_APPEND_FLAGS=-allow-unsupported-compiler` if `g++>=13`), runs `install_cu121.sh`, and verbosely builds (`pip install -v --no-build-isolation`) any missing CUDA extension (`simple_knn`, `diff_gaussian_rasterization`, `pytorch3d`) before verifying imports.
   * **Cell 1.3**: Handles optional `LHM_PRIOR_MODEL_URL`, downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
   * **Cell 1.4**: Executes `run_stage1_baseline()`, verifies `outputs/stage1_lhm/baseline_mesh.obj`, and prints `report/results_summary.md`.
 
@@ -45,7 +45,7 @@
 
 ## 3. Exact Data Flow & Interfaces
 
-1. **Input**: `data/input/<image>.{png,jpg,jpeg,webp}` — Single RGB image `I` `(H, W, 3)` `uint8`.
+1. **Input**: `data/input/subject1.jpg` .. `subject11.jpg` (11 full-body RGB images; default `data/input/subject1.jpg`), shape `(H, W, 3)` `uint8`.
 2. **Stage 1 (LHM -> Baseline)** *(Implemented)*:
    * Copies input to `outputs/stage1_lhm/input_staged/<name>`.
    * Invokes `bash ./inference_mesh.sh LHM-MINI [staged_dir]` in `env_lhm`; streams logs to `outputs/stage1_lhm/lhm_run.log`.

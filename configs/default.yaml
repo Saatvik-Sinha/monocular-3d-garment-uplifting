@@ -17,7 +17,7 @@ hardware:
 
 paths:
   input_dir: "data/input"
-  default_input_image: "data/input/subject.png"
+  default_input_image: "data/input/subject1.jpg"
   outputs_root: "outputs"
   stage1_lhm: "outputs/stage1_lhm"
   stage2a_trellis: "outputs/stage2a_trellis"
