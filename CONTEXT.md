@@ -14,8 +14,8 @@
 | **Stage 1** | Baseline — LHM (`3DAIGC/LHM-MINI`) -> `outputs/stage1_lhm/baseline_mesh.obj` (14.15 GB VRAM, 113.4s, V=11,076, F=22,068) | **COMPLETED** |
 | **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` (10.01 GB VRAM, 133.4s, V=3,931, F=5,480) | **COMPLETED** |
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
-| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | **READY FOR COLAB TEST** |
-| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` | **NEXT** |
+| **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
+| **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` | **READY FOR COLAB TEST** |
 
 ---
 
@@ -71,6 +71,13 @@
   * **Cell 2C.2**: Clones `facebookresearch/sam2`, installs with `SAM2_BUILD_CUDA=0`, downloads `sam2.1_hiera_tiny.pt`, and verifies imports.
   * **Cell 2C.3**: Runs `run_stage2c_disentangle()`, asserts penetration `< 1.0%`, and prints `report/results_summary.md`.
 
+### Stage 3
+* **`src/evaluate.py`**: Headless software orthographic renderer (`render_mesh_orthographic`, zero EGL/OpenGL issues) + full Problem Statement 1 evaluation suite:
+  * Computes **Silhouette IoU** (vs. GrabCut+SAM 2 foreground mask), **2D Landmark Reprojection Error** (9 normalized anatomical landmarks), **Multi-View Identity Similarity** (Eq. 1 across yaw angles `[-30, -15, 15, 30]` deg using frozen ResNet-18 / `arcface_resnet18.pth`), and re-verified **Cloth-Body Penetration Rate (%)**.
+  * Includes optional 3D GT hook (`evaluate_against_3d_gt`: Chamfer, point-to-surface, normal error).
+  * Aggregates Peak VRAM & runtime across all stage metadata JSONs, populates all 3 rows of the Ablation Table in `report/results_summary.md`, writes `report/eval_metrics.json`, and saves a 5-panel visual comparison grid to `report/ablation_renders.png`.
+* **`run_pipeline.ipynb` (Cell 3.1)**: Runs `run_stage3_evaluation()` wrapped in `run_with_diagnostics()`, asserts `< 1.0%` penetration, `<= 15.0 GB` VRAM, `< 20.0 min` total runtime, prints `report/results_summary.md`, and displays `report/ablation_renders.png` inline.
+
 ---
 
 ## 3. Exact Data Flow & Interfaces
@@ -87,8 +94,8 @@
    * Stages input RGB as `outputs/stage2b_smplerx/input_frames/000001.jpg` -> `smpler_x_s32` (`smplerx` env) -> `raw_smplx.obj` -> 24-orientation SO(3) axis-flip + trimmed Umeyama ICP against `trellis_full.obj` -> `outputs/stage2b_smplerx/inner_body.obj` (`V: (N, 3)`, `F: (M, 3)`) & `alignment_transform.json`.
 5. **Stage 2C (SAM 2 + SDF Solver -> Disentangled Layers)** *(Implemented)*:
    * Input RGB -> `sam2.1_hiera_tiny.pt` (`env_sam2`, `fp16`) -> `outputs/stage2c_disentangle/garment_mask.png` -> 2D-to-3D projection -> `garment_layer.obj` -> SDF inward offset solver (`< 1.0%` penetration) -> `inner_body_opt.obj` & `stage2c_metadata.json`.
-6. **Stage 3 (Evaluation -> Report)**:
-   * Computes Silhouette IoU, 2D Landmark Error, Identity Sim, Penetration Rate, VRAM, Runtime -> 3-row Ablation Table in `report/results_summary.md`.
+6. **Stage 3 (Evaluation -> Report)** *(Implemented)*:
+   * Reads Stages 1–2C meshes + metadata JSONs -> writes 3-row Ablation Table in `report/results_summary.md`, `report/eval_metrics.json`, and `report/ablation_renders.png`.
 
 ---
 
@@ -134,3 +141,14 @@
 * `solve_sdf_penetration (L290-L406)` — Vectorized SDF + L2 + annealed Laplacian penetration solver with blended inward normals (`< 1.0%`) -> `inner_body_opt.obj`.
 * `run_stage2c_disentangle (L409-L569)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
 * `main (L572-L606)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
+
+### `src/evaluate.py`
+* `_load_trimesh (L39-L51)`, `extract_foreground_mask (L54-L110)`, `_rotate_y_axis (L113-L126)` — Mesh loading and foreground extraction.
+* `render_mesh_orthographic (L129-L220)` — Headless painter's-algorithm RGB + silhouette renderer.
+* `_crop_and_normalize_mask (L223-L240)`, `compute_silhouette_iou (L243-L251)` — Silhouette IoU metric.
+* `_extract_anatomical_landmarks (L254-L303)`, `compute_landmark_reprojection_error (L306-L313)` — 2D landmark error metric.
+* `_crop_face_region (L316-L336)`, `compute_multiview_identity_similarity (L339-L394)` — Multi-view identity similarity (Eq. 1).
+* `evaluate_against_3d_gt (L397-L422)` — Optional 3D GT Chamfer / P2S / normal error hook.
+* `_read_json_if_exists (L425-L429)`, `_save_ablation_figure (L432-L465)` — Metadata loader and 5-panel visual comparison figure.
+* `run_stage3_evaluation (L468-L710)` — Populates 3-row Ablation Table, `report/eval_metrics.json`, and `report/ablation_renders.png`.
+* `main (L713-L727)` — CLI entrypoint wrapped in `run_with_diagnostics`.
