@@ -35,7 +35,11 @@
   * Inspects `LHM/inference_mesh.sh` at runtime (`inspect_inference_mesh_script`) before passing `$2` (staged single-image folder) so no undocumented flags are hallucinated.
   * Snapshots mesh files before/after execution (`snapshot_mesh_files` / `discover_exported_mesh`) to resolve the upstream Verification Checkpoint on mesh extension, then converts via `trimesh` to `outputs/stage1_lhm/baseline_mesh.obj`.
   * Writes `outputs/stage1_lhm/stage1_metadata.json`, `lhm_run.log`, and updates both the Stage Execution Log and Row 1 of the Ablation Table in `report/results_summary.md`.
-* **`run_pipeline.ipynb` (Cell 1)**: Idempotently installs Miniconda (`/content/miniconda3`), creates `env_lhm` (Python 3.10), clones `aigc3d/LHM`, runs `install_cu118.sh` or `install_cu121.sh`, optionally extracts `LHM_PRIOR_MODEL_URL`, downloads `arcface_resnet18.pth`, ensures an input image in `data/input/`, and runs `run_stage1_baseline()` wrapped in `run_with_diagnostics()`.
+* **`run_pipeline.ipynb` (Cells 1.1–1.4)**: Spread across 4 focused, idempotent code cells (each wrapped in `run_with_diagnostics()` with live streamed subprocess output via `_run_stream`):
+  * **Cell 1.1**: Installs Miniforge3 (if missing) into `/content/miniconda3` and creates `env_lhm` (Python 3.10) using `--override-channels -c conda-forge` (bypassing Anaconda `defaults` ToS errors).
+  * **Cell 1.2**: Clones `aigc3d/LHM` and installs CUDA 11.8/12.1 dependencies inside `env_lhm` (`.lhm_env_installed` stamp).
+  * **Cell 1.3**: Handles optional `LHM_PRIOR_MODEL_URL`, downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
+  * **Cell 1.4**: Executes `run_stage1_baseline()`, verifies `outputs/stage1_lhm/baseline_mesh.obj`, and prints `report/results_summary.md`.
 
 ---
 
