@@ -26,7 +26,7 @@
 * **`requirements.txt`**: Lightweight orchestrator/mesh/eval packages (`trimesh`, `pyyaml`, `numpy`, `scipy`, `pillow`, `imageio`, `matplotlib`).
 * **`configs/default.yaml`**: Central config for paths, T4 guardrails (`max_vram_gb: 15.0`, `use_fp16: true`, `allow_bf16: false`), isolated env names (`env_lhm`, `trellis`, `smplerx`, `env_sam2`), checkpoints, and `< 1.0%` penetration target. Flags Verification Checkpoints (`stage1_lhm.prior_model_archive_url`, `stage2b_smplerx.repo_url`).
 * **`src/__init__.py`** & **`src/utils_io.py`**: CPU-safe lazy `torch` utilities (`StageProfiler`, `update_results_markdown`, `run_with_diagnostics` printing `=== DIAGNOSTIC BLOCK ===`, and `run_streamed` for live subprocess output).
-* **`run_pipeline.ipynb` (Cells 0.1–0.3)**: Split into 3 focused cells: Cell 0.1 (private GitHub sync via `GH_TOKEN`), Cell 0.2 (`nvidia-smi` T4 check & `requirements.txt` install), Cell 0.3 (Stage 0 smoke test).
+* **`run_pipeline.ipynb` (Cells 0.1–0.3)**: Split into 3 focused cells: Cell 0.1 (private GitHub sync via `GH_TOKEN` + `sys.modules` `src.*` cache flush so `git pull` reloads modules without kernel restart), Cell 0.2 (`nvidia-smi` T4 check & `requirements.txt` install), Cell 0.3 (Stage 0 smoke test).
 
 ### Stage 1
 * **`configs/default.yaml` (updated)**: Added `stage1_lhm.lhm_dir` (`/content/third_party/LHM`), `conda_root` (`/content/miniconda3`), `model_name` (`LHM-MINI`), and `metadata_json` (`outputs/stage1_lhm/stage1_metadata.json`).
