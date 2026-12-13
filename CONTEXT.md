@@ -10,10 +10,10 @@
 
 | Stage | Scope | Status |
 | :--- | :--- | :--- |
-| **Stage 0** | Scaffold, `requirements.txt`, `configs/default.yaml`, `src/utils_io.py`, `run_pipeline.ipynb` (Cell 0), `CONTEXT.md` | **COMPLETED** |
-| **Stage 1** | Baseline — LHM (`3DAIGC/LHM-MINI`) -> `outputs/stage1_lhm/baseline_mesh.obj` | **READY FOR COLAB TEST** |
-| **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` | **NEXT** |
-| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` | PENDING |
+| **Stage 0** | Scaffold, `requirements.txt`, `configs/default.yaml`, `src/utils_io.py`, `run_pipeline.ipynb` (Cells 0.1–0.3), `CONTEXT.md` | **COMPLETED** |
+| **Stage 1** | Baseline — LHM (`3DAIGC/LHM-MINI`) -> `outputs/stage1_lhm/baseline_mesh.obj` (14.15 GB VRAM, 113.4s, V=11,076, F=22,068) | **COMPLETED** |
+| **Stage 2A** | Diffusion 3D Prior — TRELLIS (`microsoft/TRELLIS-image-large`) -> `outputs/stage2a_trellis/trellis_full.obj` | **READY FOR COLAB TEST** |
+| **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` | **NEXT** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`< 1.0%` penetration) | PENDING |
 | **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` | PENDING |
 
@@ -41,6 +41,16 @@
   * **Cell 1.3**: Downloads & smart-extracts verified `LHM_prior_model.tar` (verifying `pretrained_models/gagatracker/vgghead/vgg_heads_l.trcd`), downloads `arcface_resnet18.pth`, and verifies/stages an input image in `data/input/`.
   * **Cell 1.4**: Executes `run_stage1_baseline()`, verifies `outputs/stage1_lhm/baseline_mesh.obj`, and prints `report/results_summary.md`.
 
+### Stage 2A
+* **`configs/default.yaml` (updated)**: Added `stage2a_trellis.trellis_dir` (`/content/third_party/TRELLIS`), `conda_root`, `output_ply` (`outputs/stage2a_trellis/sample.ply`), and `metadata_json` (`outputs/stage2a_trellis/stage2a_metadata.json`).
+* **`src/stage2a_trellis.py`**: Dual-mode orchestrator + isolated `--worker` script:
+  * Worker runs inside `trellis` Conda env with `ATTN_BACKEND=xformers`, `SPCONV_ALGO=native`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`; loads `microsoft/TRELLIS-image-large`, saves `sample.ply`, frees `pipeline` GPU memory before `postprocessing_utils.to_glb(simplify=0.95, texture_size=1024)` to stay `<= 15.0 GB` on T4, and exports `trellis_full.glb`.
+  * Orchestrator monitors true subprocess peak VRAM via `SubprocessVRAMMonitor`, converts `trellis_full.glb` -> `outputs/stage2a_trellis/trellis_full.obj` via `trimesh`, writes `stage2a_metadata.json`, and updates `report/results_summary.md`.
+* **`run_pipeline.ipynb` (Cells 2A.1–2A.3)**:
+  * **Cell 2A.1**: Creates isolated `trellis` env (Python 3.10, `cuda-toolkit=11.8.0`, `gcc_linux-64=11.4.0`, `gxx_linux-64=11.4.0`, `torch==2.4.0+cu118`).
+  * **Cell 2A.2**: Clones `microsoft/TRELLIS` (`--recurse-submodules`), runs `setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast` (no `--flash-attn`, T4 `sm_75`, `PIP_NO_BUILD_ISOLATION=1`), and verifies imports.
+  * **Cell 2A.3**: Runs `run_stage2a_trellis()`, verifies `trellis_full.glb` and `trellis_full.obj`, and prints `report/results_summary.md`.
+
 ---
 
 ## 3. Exact Data Flow & Interfaces
@@ -51,8 +61,8 @@
    * Invokes `bash ./inference_mesh.sh LHM-MINI [staged_dir]` in `env_lhm`; streams logs to `outputs/stage1_lhm/lhm_run.log`.
    * Exports validated Wavefront OBJ to `outputs/stage1_lhm/baseline_mesh.obj` (`V: (N, 3)`, `F: (M, 3)`) and stats to `outputs/stage1_lhm/stage1_metadata.json`.
    * Updates `report/results_summary.md`.
-3. **Stage 2A (TRELLIS -> Full Clothed 3D Prior)** *(Next)*:
-   * Input RGB -> `microsoft/TRELLIS-image-large` (`ATTN_BACKEND=xformers`, `SPCONV_ALGO=native`, `trellis` env) -> `outputs/stage2a_trellis/trellis_full.glb` -> `outputs/stage2a_trellis/trellis_full.obj`.
+3. **Stage 2A (TRELLIS -> Full Clothed 3D Prior)** *(Implemented)*:
+   * Input RGB -> `microsoft/TRELLIS-image-large` (`ATTN_BACKEND=xformers`, `SPCONV_ALGO=native`, `trellis` env) -> `outputs/stage2a_trellis/sample.ply` & `trellis_full.glb` -> converted via `trimesh` to `outputs/stage2a_trellis/trellis_full.obj` (`V: (N, 3)`, `F: (M, 3)`) + `stage2a_metadata.json`.
 4. **Stage 2B (SMPLer-X -> Aligned Inner Body)**:
    * Input RGB (`512x384`) -> `smpler_x_s32.pth.tar` (`smplerx` env) -> axis-flip + ICP alignment to `trellis_full.obj` -> `outputs/stage2b_smplerx/inner_body.obj` & `alignment_transform.json`.
 5. **Stage 2C (SAM 2 + SDF Solver -> Disentangled Layers)**:
@@ -82,3 +92,9 @@
 * `convert_to_baseline_obj (L282-L342)` — Loads discovered mesh or 3DGS PLY (`process=False`), preserves `baseline_gaussians.ply` when face-less, and exports `baseline_mesh.obj`.
 * `run_stage1_baseline (L345-L487)` — End-to-end Stage 1 runner (pre-creates LHM `pretrained_models/*` subdirs, runs `inference_mesh.sh`, VRAM monitor, metadata + markdown logger).
 * `main (L490-L508)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+
+### `src/stage2a_trellis.py`
+* `_run_trellis_worker (L39-L112)` — Isolated worker inside `trellis` env running `TrellisImageTo3DPipeline`, freeing pipeline VRAM before `to_glb`, exporting `trellis_full.glb` & `sample.ply`.
+* `convert_glb_to_obj (L115-L151)` — Validates `trellis_full.glb` via `trimesh` and exports `trellis_full.obj`.
+* `run_stage2a_trellis (L154-L294)` — End-to-end Stage 2A runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
+* `main (L297-L337)` — CLI entrypoint supporting orchestrator and `--worker` modes.

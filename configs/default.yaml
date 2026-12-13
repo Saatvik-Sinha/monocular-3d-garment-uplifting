@@ -47,6 +47,8 @@ stage1_lhm:
 
 stage2a_trellis:
   repo_url: "https://github.com/microsoft/TRELLIS.git"
+  trellis_dir: "/content/third_party/TRELLIS"
+  conda_root: "/content/miniconda3"
   checkpoint: "microsoft/TRELLIS-image-large"
   attn_backend: "xformers"   # Mandatory on T4 (no flash-attn on Turing)
   spconv_algo: "native"
@@ -56,6 +58,8 @@ stage2a_trellis:
   texture_size: 1024
   output_glb: "outputs/stage2a_trellis/trellis_full.glb"
   output_obj: "outputs/stage2a_trellis/trellis_full.obj"
+  output_ply: "outputs/stage2a_trellis/sample.ply"
+  metadata_json: "outputs/stage2a_trellis/stage2a_metadata.json"
 
 stage2b_smplerx:
   # Verification Checkpoint: set SMPLERX_REPO_URL before running Stage 2B on Colab
