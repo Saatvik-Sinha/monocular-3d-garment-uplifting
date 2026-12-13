@@ -113,5 +113,5 @@
 * `discover_smplerx_params (L62-L72)` — Globs exported `.npz`/`.pkl` SMPL-X params.
 * `_generate_canonical_rotations (L75-L87)`, `_bbox_iou_3d (L90-L105)`, `_symmetric_chamfer (L108-L116)`, `_umeyama_similarity (L119-L142)`, `_subsample_points (L145-L153)` — Pure NumPy/SciPy 3D alignment primitives.
 * `align_smplx_to_trellis (L156-L282)` — 24-orientation SO(3) search + trimmed Umeyama ICP -> `inner_body.obj` & `alignment_transform.json`.
-* `run_stage2b_smplerx (L285-L462)` — End-to-end Stage 2B runner (auto-pins `yapf==0.40.1` for `mmcv-full==1.7.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
-* `main (L465-L483)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `run_stage2b_smplerx (L285-L477)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()` when SMPL-X only, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
+* `main (L480-L498)` — CLI entrypoint wrapped in `run_with_diagnostics`.

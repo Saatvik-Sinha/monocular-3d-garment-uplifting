@@ -323,6 +323,21 @@ def run_stage2b_smplerx(
     staged_frame = stage_single_frame_input(resolved_input, frames_dir)
     print(f"[Stage 2B] Staged single frame: {resolved_input} -> {staged_frame}")
 
+    # Guard unused top-level `smpl = SMPL()` in SMPLer-X/common/utils/human_models.py
+    # when only SMPL-X body models are present (inference.py only uses `smpl_x`).
+    smpl_dir = resolved_smplerx_dir / "common" / "utils" / "human_model_files" / "smpl"
+    hm_py = resolved_smplerx_dir / "common" / "utils" / "human_models.py"
+    if not smpl_dir.is_dir() and hm_py.is_file():
+        hm_text = hm_py.read_text(encoding="utf-8")
+        if "\nsmpl = SMPL()\n" in hm_text and "try:\n    smpl = SMPL()" not in hm_text:
+            hm_text = hm_text.replace(
+                "\nsmpl = SMPL()\n",
+                "\ntry:\n    smpl = SMPL()\nexcept Exception:\n    smpl = None\n",
+                1,
+            )
+            hm_py.write_text(hm_text, encoding="utf-8")
+            print("[Stage 2B] Guarded optional `smpl = SMPL()` in human_models.py (SMPL-X only mode).")
+
     sub_env = build_isolated_env(conda_root=conda_root, env_name=env_name)
     sub_env["PYTHONPATH"] = f"{resolved_smplerx_dir}:{sub_env.get('PYTHONPATH', '')}"
 
