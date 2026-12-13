@@ -48,7 +48,7 @@
   * Orchestrator monitors true subprocess peak VRAM via `SubprocessVRAMMonitor`, converts `trellis_full.glb` -> `outputs/stage2a_trellis/trellis_full.obj` via `trimesh`, writes `stage2a_metadata.json`, and updates `report/results_summary.md`.
 * **`run_pipeline.ipynb` (Cells 2A.1–2A.3)**:
   * **Cell 2A.1**: Creates isolated `trellis` env (Python 3.10, `cuda-toolkit=11.8.0`, `gcc_linux-64=11.4.0`, `gxx_linux-64=11.4.0`, `torch==2.4.0+cu118`).
-  * **Cell 2A.2**: Clones `microsoft/TRELLIS` (`--recurse-submodules`), runs `setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast` (no `--flash-attn`, T4 `sm_75`, `PIP_NO_BUILD_ISOLATION=1`), and verifies imports.
+  * **Cell 2A.2**: Clones `microsoft/TRELLIS` (`--recurse-submodules`), runs `setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --kaolin --nvdiffrast` (no `--flash-attn`, T4 `sm_75`, `PIP_BUILD_ISOLATION=0`), explicitly installs `xformers==0.0.27.post2` (cu118), `kaolin` (torch-2.4.0_cu118), and `nvdiffrast` (`--no-build-isolation`) if `setup.sh` skips `2.4.0+cu118`, and verifies imports.
   * **Cell 2A.3**: Runs `run_stage2a_trellis()`, verifies `trellis_full.glb` and `trellis_full.obj`, and prints `report/results_summary.md`.
 
 ---
