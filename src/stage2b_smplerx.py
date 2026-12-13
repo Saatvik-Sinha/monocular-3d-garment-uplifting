@@ -326,6 +326,20 @@ def run_stage2b_smplerx(
     sub_env = build_isolated_env(conda_root=conda_root, env_name=env_name)
     sub_env["PYTHONPATH"] = f"{resolved_smplerx_dir}:{sub_env.get('PYTHONPATH', '')}"
 
+    # mmcv-full==1.7.1 passes verify=True to yapf.FormatCode(), removed in yapf>=0.40.2
+    yapf_chk = subprocess.run(
+        [
+            "python",
+            "-c",
+            "import yapf, sys; v = tuple(int(x) for x in yapf.__version__.split('.')[:3]); sys.exit(0 if v <= (0, 40, 1) else 1)",
+        ],
+        env=sub_env,
+        capture_output=True,
+    )
+    if yapf_chk.returncode != 0:
+        print("[Stage 2B] Pinning yapf==0.40.1 in smplerx env for mmcv-full==1.7.1 compatibility...")
+        subprocess.run(["pip", "install", "-q", "yapf==0.40.1"], env=sub_env, check=True)
+
     cmd = [
         "python",
         "inference.py",
