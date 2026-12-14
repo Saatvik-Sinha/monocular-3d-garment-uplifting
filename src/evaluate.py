@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.stage1_baseline_lhm import resolve_input_image
 from src.stage2c_disentangle import (
+    _build_anatomy_freeze_mask,
     _sample_oriented_garment_surface,
     compute_cloth_penetration_rate,
 )
@@ -31,6 +32,7 @@ from src.utils_io import (
     StageProfiler,
     ensure_dir,
     load_config,
+    load_rgb_image_safe,
     run_with_diagnostics,
     update_results_markdown,
 )
@@ -60,7 +62,7 @@ def extract_foreground_mask(
     from PIL import Image
     from scipy.ndimage import binary_closing, binary_fill_holes
 
-    rgb = np.array(Image.open(str(input_image_path)).convert("RGB"))
+    rgb = np.array(load_rgb_image_safe(input_image_path, max_side=1280))
     h, w = rgb.shape[:2]
 
     garment_mask = None
@@ -560,19 +562,28 @@ def run_stage3_evaluation(
         )
 
         # Re-verify cloth-body penetration rates directly from exported meshes
+        # using the same garment-covered active body mask as Stage 2C.
         v_before = np.asarray(m_inner_before.vertices, dtype=np.float64)
         v_after = np.asarray(m_inner_after.vertices, dtype=np.float64)
+        garment_raw_path = garment_obj.parent / "garment_layer_raw.obj"
+        m_garment_raw = _load_trimesh(garment_raw_path) if garment_raw_path.is_file() else m_garment
+        g_verts_raw = np.asarray(m_garment_raw.vertices, dtype=np.float64)
         body_height = float(np.max(v_before.max(axis=0) - v_before.min(axis=0)))
-        prox_band = 0.15 * max(body_height, 1e-4)
-        g_pts, g_nrms = _sample_oriented_garment_surface(
+        prox_band = 0.14 * max(body_height, 1e-4)
+        active_body_mask = ~_build_anatomy_freeze_mask(v_before, g_verts_raw, proximity_band=prox_band)
+
+        g_pts_raw, g_nrms_raw = _sample_oriented_garment_surface(
+            m_garment_raw, body_centroid=v_before.mean(axis=0), num_samples=20000
+        )
+        pen_before, _, _, _, _ = compute_cloth_penetration_rate(
+            v_before, g_pts_raw, g_nrms_raw, cKDTree(g_pts_raw), prox_band, eval_mask=active_body_mask
+        )
+
+        g_pts_opt, g_nrms_opt = _sample_oriented_garment_surface(
             m_garment, body_centroid=v_before.mean(axis=0), num_samples=20000
         )
-        g_tree = cKDTree(g_pts)
-        pen_before, _, _, _, _ = compute_cloth_penetration_rate(
-            v_before, g_pts, g_nrms, g_tree, prox_band
-        )
         pen_after, _, _, _, _ = compute_cloth_penetration_rate(
-            v_after, g_pts, g_nrms, g_tree, prox_band
+            v_after, g_pts_opt, g_nrms_opt, cKDTree(g_pts_opt), prox_band, eval_mask=active_body_mask
         )
 
         # Aggregate resource metrics from stage metadata JSONs

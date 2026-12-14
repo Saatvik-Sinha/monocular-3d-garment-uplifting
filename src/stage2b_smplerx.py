@@ -37,7 +37,9 @@ from src.utils_io import (
     StageProfiler,
     ensure_dir,
     load_config,
+    load_rgb_image_safe,
     run_with_diagnostics,
+    save_sanitized_image,
     update_results_markdown,
 )
 
@@ -46,17 +48,17 @@ PARAM_EXTENSIONS = (".npz", ".pkl")
 
 def stage_single_frame_input(input_image: Path, frames_dir: Path) -> Path:
     """Save input RGB image as ``000001.jpg`` for SMPLer-X single-frame inference."""
-    from PIL import Image
-
     ensure_dir(frames_dir)
     for old in frames_dir.iterdir():
         if old.is_file():
             old.unlink()
 
-    frame_path = frames_dir / "000001.jpg"
-    img = Image.open(str(input_image)).convert("RGB")
-    img.save(str(frame_path), format="JPEG", quality=95)
-    return frame_path
+    return save_sanitized_image(
+        input_image,
+        frames_dir / "000001.jpg",
+        max_side=1280,
+        fmt="JPEG",
+    )
 
 
 def discover_smplerx_params(search_dirs: Iterable[Path]) -> List[Path]:
@@ -153,15 +155,167 @@ def _subsample_points(verts: Any, max_points: int = 2500) -> Any:
     return verts[idx]
 
 
+def _quick_fg_mask_from_image(input_image_path: Path, size: int = 192) -> Any:
+    """Compute a lightweight binary foreground mask of the input RGB image for 2D IoU."""
+    import numpy as np
+    from scipy.ndimage import binary_closing, binary_fill_holes
+
+    rgb = np.array(load_rgb_image_safe(input_image_path, max_side=512))
+    border = np.vstack([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]]).astype(np.float32)
+    bg_med = np.median(border, axis=0)
+    dist = np.linalg.norm(rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
+    fg = binary_fill_holes(binary_closing(dist > 25.0, iterations=2))
+    if fg.mean() < 0.03:
+        h, w = fg.shape
+        fg = np.zeros((h, w), dtype=bool)
+        fg[int(0.08 * h) : int(0.94 * h), int(0.22 * w) : int(0.78 * w)] = True
+
+    ys, xs = np.where(fg)
+    crop = fg[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    from PIL import Image
+
+    ch, cw = crop.shape
+    scale = (size * 0.90) / max(ch, cw, 1)
+    nh, nw = max(1, int(round(ch * scale))), max(1, int(round(cw * scale)))
+    resized = np.array(
+        Image.fromarray(crop.astype(np.uint8) * 255, mode="L").resize((nw, nh), Image.NEAREST)
+    ) > 127
+    canvas = np.zeros((size, size), dtype=bool)
+    y0, x0 = (size - nh) // 2, (size - nw) // 2
+    canvas[y0 : y0 + nh, x0 : x0 + nw] = resized
+    return canvas
+
+
+def _project_points_2d_mask(
+    verts: Any,
+    up_axis: int,
+    front_vec: Any,
+    size: int = 192,
+) -> Any:
+    """Project 3D points orthographically from ``front_vec`` into a centered binary mask."""
+    import numpy as np
+    from scipy.ndimage import binary_dilation
+
+    up_vec = np.zeros(3, dtype=np.float64)
+    up_vec[up_axis] = 1.0
+    f_vec = np.asarray(front_vec, dtype=np.float64)
+    f_vec /= max(float(np.linalg.norm(f_vec)), 1e-8)
+    # Right vector in image plane: right = up x front (camera looking along -front)
+    right_vec = np.cross(up_vec, f_vec)
+    right_vec /= max(float(np.linalg.norm(right_vec)), 1e-8)
+
+    u = verts @ right_vec
+    v = verts @ up_vec
+    u_min, u_max = float(u.min()), float(u.max())
+    v_min, v_max = float(v.min()), float(v.max())
+    span = max(u_max - u_min, v_max - v_min, 1e-6)
+    scale = (size * 0.90) / span
+
+    px = np.clip(np.round((size * 0.5) + (u - 0.5 * (u_min + u_max)) * scale).astype(int), 0, size - 1)
+    py = np.clip(np.round((size * 0.5) - (v - 0.5 * (v_min + v_max)) * scale).astype(int), 0, size - 1)
+    mask = np.zeros((size, size), dtype=bool)
+    mask[py, px] = True
+    return binary_dilation(mask, iterations=2)
+
+
+def _mask_iou(a: Any, b: Any) -> float:
+    import numpy as np
+
+    inter = float(np.sum(a & b))
+    union = float(np.sum(a | b))
+    return inter / max(union, 1.0)
+
+
+def _estimate_smplx_front_vector(v_src_orig: Any, src_up_axis: int) -> Any:
+    """Return horizontal anatomical forward vector of SMPLer-X mesh in raw camera space."""
+    import numpy as np
+
+    # SMPLer-X outputs in OpenCV camera coordinates (-Y = up, -Z = toward camera / front).
+    cam_front = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    cam_front[src_up_axis] = 0.0
+    if np.linalg.norm(cam_front) < 1e-6:
+        cam_front = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    cam_front /= np.linalg.norm(cam_front)
+
+    # Verify with SMPL-X nose tip (vertex 9120 in standard 10,475 SMPL-X topology)
+    if len(v_src_orig) == 10475:
+        y_vals = v_src_orig[:, src_up_axis]
+        # Head is at min(Y) in OpenCV (-Y = up)
+        head_mask = y_vals <= np.percentile(y_vals, 14.0)
+        head_center = v_src_orig[head_mask].mean(axis=0)
+        nose_vec = v_src_orig[9120] - head_center
+        nose_vec[src_up_axis] = 0.0
+        n_norm = float(np.linalg.norm(nose_vec))
+        if n_norm > 1e-4:
+            nose_vec /= n_norm
+            # Use nose vector if consistent with camera-facing hemisphere
+            if float(np.dot(nose_vec, cam_front)) > 0.2:
+                return nose_vec
+
+    return cam_front
+
+
+def _estimate_trellis_front_vector(
+    v_tgt: Any,
+    tgt_up_axis: int,
+    fg_mask_2d: Optional[Any] = None,
+) -> Tuple[Any, float]:
+    """Identify TRELLIS camera-facing front unit vector using 2D silhouette IoU + foot protrusion."""
+    import numpy as np
+
+    other = [a for a in (0, 1, 2) if a != tgt_up_axis]
+    cardinals: List[Any] = []
+    for axis in other:
+        for sgn in (1.0, -1.0):
+            vec = np.zeros(3, dtype=np.float64)
+            vec[axis] = sgn
+            cardinals.append(vec)
+
+    # Anatomical foot/toe forward cue on TRELLIS (+up = head, -up = feet)
+    y_vals = v_tgt[:, tgt_up_axis]
+    y_min, y_max = float(y_vals.min()), float(y_vals.max())
+    h = max(y_max - y_min, 1e-6)
+    feet_mask = y_vals <= (y_min + 0.07 * h)
+    ankle_mask = (y_vals > (y_min + 0.08 * h)) & (y_vals <= (y_min + 0.18 * h))
+    foot_fwd = np.zeros(3, dtype=np.float64)
+    if np.any(feet_mask) and np.any(ankle_mask):
+        foot_fwd = v_tgt[feet_mask].mean(axis=0) - v_tgt[ankle_mask].mean(axis=0)
+        foot_fwd[tgt_up_axis] = 0.0
+        fn = float(np.linalg.norm(foot_fwd))
+        if fn > 1e-5:
+            foot_fwd /= fn
+
+    best_vec = cardinals[0]
+    best_score = -1e9
+    best_iou = 0.0
+    sub = _subsample_points(v_tgt, max_points=3000)
+    for cand in cardinals:
+        iou = 0.0
+        if fg_mask_2d is not None:
+            proj = _project_points_2d_mask(sub, up_axis=tgt_up_axis, front_vec=cand, size=fg_mask_2d.shape[0])
+            iou = _mask_iou(proj, fg_mask_2d)
+        foot_align = float(np.dot(cand, foot_fwd))
+        # Silhouette IoU breaks 90-deg side vs front AND 180-deg left-right mirror asymmetry;
+        # foot_align breaks ties for symmetric poses.
+        score = iou + 0.12 * foot_align
+        if score > best_score:
+            best_score = score
+            best_vec = cand
+            best_iou = iou
+    return best_vec, best_iou
+
+
 def align_smplx_to_trellis(
     raw_smplx_path: Path,
     trellis_obj_path: Path,
     target_inner_body_path: Path,
     transform_json_path: Path,
+    input_image_path: Optional[Path] = None,
     icp_iters: int = 35,
     trim_ratio: float = 0.70,
 ) -> Dict[str, Any]:
-    """Align raw SMPL-X mesh inside ``trellis_full.obj`` and export ``inner_body.obj``."""
+    """Align raw SMPL-X mesh inside ``trellis_full.obj`` (front-locked, height-locked) and export ``inner_body.obj``."""
+    import math
     import numpy as np
     import trimesh
     from scipy.spatial import cKDTree
@@ -185,12 +339,12 @@ def align_smplx_to_trellis(
         raise ValueError("Source SMPL-X or target TRELLIS mesh has 0 vertices.")
 
     # Step 1: Bounding-box center & full-body height normalization
-    # (Using bbox midpoint rather than vertex mean prevents dense skirts/coats from
-    # pulling the SMPL-X head downward relative to the TRELLIS head/feet.)
     src_bbox_center = 0.5 * (v_src_orig.max(axis=0) + v_src_orig.min(axis=0))
     tgt_bbox_center = 0.5 * (v_tgt.max(axis=0) + v_tgt.min(axis=0))
-    src_height = float(np.max(v_src_orig.max(axis=0) - v_src_orig.min(axis=0)))
-    tgt_height = float(np.max(v_tgt.max(axis=0) - v_tgt.min(axis=0)))
+    src_extents = v_src_orig.max(axis=0) - v_src_orig.min(axis=0)
+    tgt_extents = v_tgt.max(axis=0) - v_tgt.min(axis=0)
+    src_height = float(np.max(src_extents))
+    tgt_height = float(np.max(tgt_extents))
     if src_height < 1e-8 or tgt_height < 1e-8:
         raise ValueError(f"Degenerate mesh height: src={src_height}, tgt={tgt_height}")
 
@@ -198,54 +352,70 @@ def align_smplx_to_trellis(
     v_src_centered = (v_src_orig - src_bbox_center) * base_scale
     v_tgt_centered = v_tgt - tgt_bbox_center
 
-    # Step 2: Upright-preserving canonical yaw search (4 rotations around upright axis).
-    # SMPLer-X exports in OpenCV camera space (-Y = up, head at min Y), whereas
-    # TRELLIS (.glb -> .obj via trimesh/glTF) uses +Y = up (head at max Y).
-    # Enforcing upright axis alignment prevents wide skirts/coats from flipping SMPL-X upside down.
+    # Step 2: Front-hemisphere-locked canonical yaw search (breaks 180-deg front/back symmetry)
     src_sub = _subsample_points(v_src_centered, max_points=2000)
     tgt_sub = _subsample_points(v_tgt_centered, max_points=3000)
     tree_tgt_sub = cKDTree(tgt_sub)
 
-    src_up_axis = int(np.argmax(v_src_centered.max(axis=0) - v_src_centered.min(axis=0)))
-    tgt_up_axis = int(np.argmax(v_tgt_centered.max(axis=0) - v_tgt_centered.min(axis=0)))
+    src_up_axis = int(np.argmax(src_extents))
+    tgt_up_axis = int(np.argmax(tgt_extents))
+    fg_mask_2d = (
+        _quick_fg_mask_from_image(input_image_path, size=192)
+        if (input_image_path is not None and input_image_path.is_file())
+        else None
+    )
+
+    smplx_front_vec = _estimate_smplx_front_vector(v_src_orig, src_up_axis)
+    trellis_front_vec, _ = _estimate_trellis_front_vector(v_tgt, tgt_up_axis, fg_mask_2d=fg_mask_2d)
+
     all_rotations = _generate_canonical_rotations()
-    # Keep only the 4 yaw rotations that map SMPLer-X -up (head) -> TRELLIS +up (head)
-    rotations = [r for r in all_rotations if r[tgt_up_axis, src_up_axis] < -0.5]
-    if not rotations:
-        rotations = all_rotations
+    upright_rotations = [r for r in all_rotations if r[tgt_up_axis, src_up_axis] < -0.5]
+    if not upright_rotations:
+        upright_rotations = all_rotations
+
+    # Strictly lock candidates to the camera-facing front hemisphere (dot > 0.5)
+    front_locked = [
+        r for r in upright_rotations if float(np.dot(r @ smplx_front_vec, trellis_front_vec)) > 0.5
+    ]
+    rotations = front_locked if front_locked else upright_rotations
 
     best_score = float("inf")
     best_idx = 0
     best_rot = rotations[0]
     best_chamfer = float("inf")
     best_iou = 0.0
+    best_sil_iou = 0.0
 
     for idx, rot in enumerate(rotations):
         cand = src_sub @ rot.T
         chamfer = _symmetric_chamfer(cand, tgt_sub, tree_tgt_sub)
-        iou = _bbox_iou_3d(cand, tgt_sub)
-        # Lower score is better: minimize Chamfer while rewarding high 3D bbox overlap
-        score = chamfer - 0.15 * tgt_height * iou
+        iou_3d = _bbox_iou_3d(cand, tgt_sub)
+        sil_iou = 0.0
+        if fg_mask_2d is not None:
+            proj = _project_points_2d_mask(cand, up_axis=tgt_up_axis, front_vec=trellis_front_vec, size=192)
+            sil_iou = _mask_iou(proj, fg_mask_2d)
+        score = chamfer - 0.15 * tgt_height * iou_3d - 0.10 * tgt_height * sil_iou
         if score < best_score:
             best_score = score
             best_idx = idx
             best_rot = rot
             best_chamfer = chamfer
-            best_iou = iou
+            best_iou = iou_3d
+            best_sil_iou = sil_iou
 
     # Initialize cumulative similarity transform: v_aligned = s * (R @ v_orig) + t
     cum_scale = base_scale
     cum_rot = best_rot.copy()
     cum_trans = tgt_bbox_center - cum_scale * (cum_rot @ src_bbox_center)
 
-    # Step 3: Trimmed Similarity ICP refinement with head-to-feet height lock
-    # Clamping scale within [0.94, 1.03] of full-body height and keeping vertical
-    # bbox center anchored prevents flared skirts from pulling SMPL-X downward.
+    # Step 3: Trimmed Similarity ICP refinement with front-hemisphere lock,
+    # head-to-feet height lock, and tight horizontal centering bounds.
     tree_tgt_full = cKDTree(v_tgt)
     cur_verts = (cum_scale * (v_src_orig @ cum_rot.T)) + cum_trans
     prev_err = float("inf")
     min_scale = 0.94 * base_scale
     max_scale = 1.03 * base_scale
+    horiz_axes = [a for a in (0, 1, 2) if a != tgt_up_axis]
 
     for _ in range(icp_iters):
         cur_sub = _subsample_points(cur_verts, max_points=3000)
@@ -256,27 +426,55 @@ def align_smplx_to_trellis(
         s_step, r_step, t_step = _umeyama_similarity(
             cur_sub[keep_indices], v_tgt[nn_idx[keep_indices]]
         )
+        cand_rot = r_step @ cum_rot
+        # Guard against ICP rotating out of the front-facing hemisphere
+        if float(np.dot(cand_rot @ smplx_front_vec, trellis_front_vec)) < 0.6:
+            r_step = np.eye(3, dtype=np.float64)
+            cand_rot = cum_rot
+
         new_scale = float(np.clip(cum_scale * s_step, min_scale, max_scale))
         effective_s_step = new_scale / max(cum_scale, 1e-12)
         cum_scale = new_scale
-        cum_rot = r_step @ cum_rot
+        cum_rot = cand_rot
         cum_trans = effective_s_step * (r_step @ cum_trans) + t_step
 
-        # Re-anchor vertical bbox midpoint to TRELLIS head-to-feet vertical span
         cur_verts = (cum_scale * (v_src_orig @ cum_rot.T)) + cum_trans
-        cur_up_mid = 0.5 * (cur_verts[:, tgt_up_axis].max() + cur_verts[:, tgt_up_axis].min())
-        tgt_up_mid = float(tgt_bbox_center[tgt_up_axis])
-        up_drift = cur_up_mid - tgt_up_mid
-        max_drift = 0.03 * tgt_height
-        if abs(up_drift) > max_drift:
-            correction = up_drift - np.sign(up_drift) * max_drift
-            cum_trans[tgt_up_axis] -= correction
-            cur_verts[:, tgt_up_axis] -= correction
+
+        # Clamp vertical drift (<= 3% height) and horizontal drift (<= 6% span) so
+        # inner body stays centered inside trellis_full.obj (prevents sideways drift)
+        cur_mid = 0.5 * (cur_verts.max(axis=0) + cur_verts.min(axis=0))
+        up_drift = float(cur_mid[tgt_up_axis] - tgt_bbox_center[tgt_up_axis])
+        max_up_drift = 0.03 * tgt_height
+        if abs(up_drift) > max_up_drift:
+            corr = up_drift - float(np.sign(up_drift)) * max_up_drift
+            cum_trans[tgt_up_axis] -= corr
+            cur_verts[:, tgt_up_axis] -= corr
+
+        for h_ax in horiz_axes:
+            h_span = float(max(tgt_extents[h_ax], 0.15 * tgt_height))
+            h_drift = float(cur_mid[h_ax] - tgt_bbox_center[h_ax])
+            max_h_drift = 0.06 * h_span
+            if abs(h_drift) > max_h_drift:
+                corr = h_drift - float(np.sign(h_drift)) * max_h_drift
+                cum_trans[h_ax] -= corr
+                cur_verts[:, h_ax] -= corr
 
         mean_err = float(np.mean(dists[keep_indices]))
         if abs(prev_err - mean_err) < 1e-5:
             break
         prev_err = mean_err
+
+    aligned_front = cum_rot @ smplx_front_vec
+    aligned_front_h = aligned_front.copy()
+    aligned_front_h[tgt_up_axis] = 0.0
+    aligned_front_h /= max(float(np.linalg.norm(aligned_front_h)), 1e-8)
+    front_facing_dot = float(np.dot(aligned_front_h, trellis_front_vec))
+
+    # Compute selected yaw angle (deg) of trellis_front_vec in the horizontal plane
+    selected_yaw_deg = round(
+        math.degrees(math.atan2(float(trellis_front_vec[horiz_axes[0]]), float(trellis_front_vec[horiz_axes[1]]))),
+        2,
+    )
 
     final_chamfer = _symmetric_chamfer(
         _subsample_points(cur_verts, 2000),
@@ -299,6 +497,11 @@ def align_smplx_to_trellis(
         "rotation_matrix": [[round(float(x), 6) for x in row] for row in cum_rot],
         "translation": [round(float(x), 6) for x in cum_trans],
         "canonical_rotation_index": int(best_idx),
+        "selected_yaw_deg": float(selected_yaw_deg),
+        "front_facing_dot": round(front_facing_dot, 4),
+        "smplx_front_vec": [round(float(x), 4) for x in smplx_front_vec],
+        "trellis_front_vec": [round(float(x), 4) for x in trellis_front_vec],
+        "front_silhouette_iou_2d": round(float(best_sil_iou), 4),
         "initial_chamfer": round(float(best_chamfer), 6),
         "final_chamfer": round(float(final_chamfer), 6),
         "initial_bbox_iou": round(float(best_iou), 4),
@@ -512,12 +715,13 @@ def run_stage2b_smplerx(
             shutil.copy2(pfile, dst)
         copied_params.append(str(dst.resolve()))
 
-    print("[Stage 2B] Running canonical axis-flip + trimmed ICP alignment to trellis_full.obj...")
+    print("[Stage 2B] Running front-locked canonical yaw + height/center-locked ICP alignment...")
     align_stats = align_smplx_to_trellis(
         raw_smplx_path=raw_smplx_out,
         trellis_obj_path=resolved_trellis_obj,
         target_inner_body_path=inner_body_out,
         transform_json_path=transform_json,
+        input_image_path=resolved_input,
     )
 
     elapsed_sec = round(time.perf_counter() - t0, 3)

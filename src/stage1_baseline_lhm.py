@@ -27,6 +27,7 @@ from src.utils_io import (
     ensure_dir,
     load_config,
     run_with_diagnostics,
+    save_sanitized_image,
     update_results_markdown,
 )
 
@@ -364,13 +365,19 @@ def run_stage1_baseline(
     metadata_path = Path(stage_cfg["metadata_json"]).resolve()
     log_path = (out_dir / "lhm_run.log").resolve()
 
-    # Stage single input image into a dedicated clean folder for LHM
+    # Stage single input image as a sanitized standard RGB PNG (decodes AVIF/WebP/EXIF
+    # and caps max side <= 1280px so LHM/BiRefNet never crashes on AVIF or 4K inputs).
     staged_dir = ensure_dir(out_dir / "input_staged")
     for old_file in staged_dir.iterdir():
         if old_file.is_file():
             old_file.unlink()
-    staged_image = staged_dir / resolved_input.name
-    shutil.copy2(resolved_input, staged_image)
+    staged_image = save_sanitized_image(
+        resolved_input,
+        staged_dir / f"{resolved_input.stem}.png",
+        max_side=1280,
+        fmt="PNG",
+    )
+    per_subject_log = (out_dir / f"lhm_run_{resolved_input.stem}.log").resolve()
 
     script_info = inspect_inference_mesh_script(resolved_lhm_dir)
     print(f"[Stage 1] Verified entrypoint: {script_info['script_path']}")
@@ -404,25 +411,29 @@ def run_stage1_baseline(
     ) as prof:
         with SubprocessVRAMMonitor(poll_interval_sec=0.5) as vram_mon:
             print(f"[Stage 1] Running in isolated env '{env_name}': {' '.join(cmd)}")
-            with log_path.open("w", encoding="utf-8") as log_handle:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(resolved_lhm_dir),
-                    env=sub_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-                assert proc.stdout is not None
-                for line in proc.stdout:
-                    print(line, end="")
-                    log_handle.write(line)
-                return_code = proc.wait()
+            try:
+                with log_path.open("w", encoding="utf-8") as log_handle:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(resolved_lhm_dir),
+                        env=sub_env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        print(line, end="")
+                        log_handle.write(line)
+                    return_code = proc.wait()
+            finally:
+                if log_path.is_file():
+                    shutil.copy2(log_path, per_subject_log)
 
             if return_code != 0:
                 raise RuntimeError(
                     f"LHM inference_mesh.sh exited with code {return_code}. "
-                    f"See full log at {log_path}"
+                    f"See full log at {per_subject_log}"
                 )
 
     elapsed_sec = round(time.perf_counter() - t0, 3)

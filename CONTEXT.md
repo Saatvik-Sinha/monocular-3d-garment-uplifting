@@ -16,7 +16,9 @@
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
 | **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 59.55% -> 0.21%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
-| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1) across all 11 subjects (`subject1.jpg`..`subject11.jpg`) | **READY FOR COLAB TEST** |
+| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1): initial run 7/11 (4 AVIF images failed LHM) | **CHECKPOINT A READY FOR COLAB TEST** |
+| **Checkpoint A** | Fixes 1–4: AVIF/WebP sanitizer + log archival, Stage 2B front-lock/centering, Stage 2C SMPL-X SAM 2 prompts + non-destructive garment-first SDF solver | **READY FOR COLAB TEST** |
+| **Checkpoint B** | Fixes 5–7: UV texture preservation + front/back garment renders, fair posed LHM baseline, 6-panel showcase | **NEXT** |
 
 ---
 
@@ -79,8 +81,11 @@
   * Aggregates Peak VRAM & runtime across all stage metadata JSONs, populates all 3 rows of the Ablation Table in `report/results_summary.md`, writes `report/eval_metrics.json`, and saves a 5-panel visual comparison grid to `report/ablation_renders.png`.
 * **`run_pipeline.ipynb` (Cell 3.1)**: Runs `run_stage3_evaluation()` wrapped in `run_with_diagnostics()`, asserts `< 1.0%` penetration, `<= 15.0 GB` VRAM, `< 20.0 min` total runtime, prints `report/results_summary.md`, and displays `report/ablation_renders.png` inline.
 
-### Batch Evaluation (All 11 Subjects)
-* **`src/batch_evaluate.py`** & **`run_pipeline.ipynb` (Cell 4.1)**: Resume-safe runner over naturally sorted `data/input/subject1.jpg`..`subject11.jpg`. Archives per-subject meshes/metrics/renders under `outputs/batch/<subject_id>/`, computes Mean +/- Std across all completed subjects, and outputs `report/batch_results_summary.md`, `report/batch_summary.json`, and `report/batch_ablation_grid.png`.
+### Checkpoint A (Fixes 1–4)
+* **Fix 1 (`src/utils_io.py`, `src/stage1_baseline_lhm.py`, `src/stage2a_trellis.py`, `src/batch_evaluate.py`)**: Diagnosed 4/11 Stage 1 failures (`subject4, 6, 7, 9`) as **AVIF images renamed to `.jpg`** (and `subject1.jpg` as WebP). Added `load_rgb_image_safe()` / `save_sanitized_image()` (PIL + `ffmpeg` fallback + EXIF transpose + `<=1280px` cap) across all stages; Stage 1 now stages clean RGB PNGs and archives `lhm_run_<subject>.log`; `batch_evaluate.py` archives all stage logs in `finally:` even on failure.
+* **Fix 2 (`src/stage2b_smplerx.py`)**: Breaks 180° front/back symmetry using SMPL-X nose-to-head-center front vector (`_estimate_smplx_front_vector`) vs. TRELLIS front vector (`_estimate_trellis_front_vector`: 2D silhouette IoU + foot protrusion), locks rotations strictly to front hemisphere (`dot > 0.5`), clamps horizontal drift (`<= 6%` span) & vertical drift (`<= 3%` height), and logs `selected_yaw_deg` & `front_facing_dot`.
+* **Fix 3 (`src/stage2c_disentangle.py`)**: Derives structured 2D SAM 2 prompts (`build_sam2_prompts_from_inner_body`) from projected `inner_body.obj` (positive torso/hip/thigh points; explicit negative head/face, hands, feet, background points) and cleans `garment_mask.png` via `_clean_garment_mask` (5×5 closing + hole fill + small-island removal).
+* **Fix 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Non-destructive Garment-First + Frozen-Anatomy penetration solver: strictly freezes uncovered SMPL-X anatomy (`_build_anatomy_freeze_mask`: head/neck, hands, feet, outside garment = 0 displacement), primarily lifts `garment_layer.obj` outward (with Laplacian + edge-length regularization), applies bounded inward body adjustment (`<= 1.5 cm` equivalent) only to non-frozen garment-covered vertices until `< 1.0%`, and preserves `garment_layer_raw.obj` for exact pre-fix evaluation.
 
 ---
 
@@ -106,59 +111,38 @@
 ## 4. Exact Function Index (Verified Line Numbers)
 
 ### `src/utils_io.py`
-* `load_config (L40-L49)`, `ensure_dir (L52-L56)`, `_try_import_torch (L59-L66)`
-* `get_gpu_vram_stats (L69-L92)`, `clear_gpu_memory (L95-L102)`
-* `StageProfiler (L105-L178)`: `__init__ (L113-L130)`, `__enter__ (L132-L140)`, `__exit__ (L142-L166)`, `summary_dict (L168-L178)`
-* `_default_results_template (L181-L191)`, `_upsert_markdown_table_row (L194-L219)`, `update_results_markdown (L222-L287)`
-* `_extract_failure_location (L290-L296)`, `format_diagnostic_block (L299-L330)`, `run_with_diagnostics (L333-L374)`, `run_streamed (L377-L406)`
+* `load_config (L41-L50)`, `ensure_dir (L53-L57)`, `_try_import_torch (L60-L67)`
+* `get_gpu_vram_stats (L70-L93)`, `clear_gpu_memory (L96-L103)`
+* `StageProfiler (L106-L179)`, `update_results_markdown (L223-L288)`, `run_with_diagnostics (L334-L375)`, `run_streamed (L378-L407)`
+* `load_rgb_image_safe (L410-L475)`, `save_sanitized_image (L478-L492)` — AVIF/WebP/EXIF-safe RGB image decoder (`PIL` + `ffmpeg` fallback + `<=1280px` cap).
 
 ### `src/stage1_baseline_lhm.py`
-* `SubprocessVRAMMonitor (L38-L87)`: `__init__ (L41-L46)`, `_query_used_gb (L48-L66)`, `_poll_loop (L68-L75)`, `__enter__ (L77-L81)`, `__exit__ (L83-L87)`
-* `resolve_input_image (L90-L114)` — Resolves explicit arg, config default, or first image in `data/input/`.
-* `build_isolated_env (L117-L132)` — Builds subprocess `PATH`/`CONDA_PREFIX` for `env_lhm`.
-* `inspect_inference_mesh_script (L135-L150)` — Inspects `LHM/inference_mesh.sh` for `$2` usage.
-* `snapshot_mesh_files (L153-L165)` — Snapshots existing mesh files before inference.
-* `discover_exported_mesh (L168-L210)` — Locates newly exported mesh file after LHM finishes.
-* `_pointcloud_to_mesh (L213-L279)` — Reconstructs a watertight triangle mesh from LHM's 3DGS `.ply` point cloud (`cKDTree` UDF + `skimage.measure.marching_cubes`, with pure-`trimesh` voxel fallback).
-* `convert_to_baseline_obj (L282-L342)` — Loads discovered mesh or 3DGS PLY (`process=False`), preserves `baseline_gaussians.ply` when face-less, and exports `baseline_mesh.obj`.
-* `run_stage1_baseline (L345-L487)` — End-to-end Stage 1 runner (pre-creates LHM `pretrained_models/*` subdirs, runs `inference_mesh.sh`, VRAM monitor, metadata + markdown logger).
-* `main (L490-L508)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `SubprocessVRAMMonitor (L39-L88)`, `resolve_input_image (L91-L115)`, `build_isolated_env (L118-L133)`
+* `inspect_inference_mesh_script (L136-L151)`, `snapshot_mesh_files (L154-L166)`, `discover_exported_mesh (L169-L211)`
+* `_pointcloud_to_mesh (L214-L280)`, `convert_to_baseline_obj (L283-L343)`, `run_stage1_baseline (L346-L498)`, `main (L501-L519)`
 
 ### `src/stage2a_trellis.py`
-* `_run_trellis_worker (L39-L114)` — Isolated worker inside `trellis` env running `TrellisImageTo3DPipeline` under `torch.no_grad()`, freeing pipeline VRAM before `to_glb`, exporting `trellis_full.glb` & `sample.ply`.
-* `convert_glb_to_obj (L117-L153)` — Validates `trellis_full.glb` via `trimesh` and exports `trellis_full.obj`.
-* `run_stage2a_trellis (L156-L296)` — End-to-end Stage 2A runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
-* `main (L299-L339)` — CLI entrypoint supporting orchestrator and `--worker` modes.
+* `_run_trellis_worker (L39-L115)`, `convert_glb_to_obj (L118-L154)`, `run_stage2a_trellis (L157-L297)`, `main (L300-L340)`
 
 ### `src/stage2b_smplerx.py`
-* `stage_single_frame_input (L47-L59)` — Stages RGB image as `000001.jpg` for SMPLer-X.
-* `discover_smplerx_params (L62-L72)` — Globs exported `.npz`/`.pkl` SMPL-X params.
-* `_generate_canonical_rotations (L75-L87)`, `_bbox_iou_3d (L90-L105)`, `_symmetric_chamfer (L108-L116)`, `_umeyama_similarity (L119-L142)`, `_subsample_points (L145-L153)` — Pure NumPy/SciPy 3D alignment primitives.
-* `align_smplx_to_trellis (L156-L312)` — Bbox-centered upright 4-yaw canonical search + height-locked trimmed Umeyama ICP (scale clamped `[0.94, 1.03]`, vertical midpoint anchored) -> `inner_body.obj` & `alignment_transform.json`.
-* `run_stage2b_smplerx (L315-L565)` — End-to-end Stage 2B runner (guards optional `smpl = SMPL()`, fetches `mmdet_faster_rcnn_r50_fpn_coco.py`, patches `torchgeometry` bool inversion for PyTorch 1.12, auto-pins `yapf==0.40.1`, runs `inference.py`, `SubprocessVRAMMonitor`, ICP alignment, metadata JSON, markdown logging).
-* `main (L568-L586)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `stage_single_frame_input (L49-L61)`, `discover_smplerx_params (L64-L74)`, `_generate_canonical_rotations (L77-L89)`
+* `_quick_fg_mask_from_image (L158-L186)`, `_project_points_2d_mask (L189-L218)`, `_mask_iou (L221-L226)`
+* `_estimate_smplx_front_vector (L229-L255)`, `_estimate_trellis_front_vector (L258-L305)` — Front/back symmetry breakers.
+* `align_smplx_to_trellis (L308-L515)`, `run_stage2b_smplerx (L518-L769)`, `main (L772-L790)`
 
 ### `src/stage2c_disentangle.py`
-* `_run_sam2_worker (L42-L123)` — Isolated SAM 2 worker in `env_sam2` (`fp16` autocast) -> `garment_mask.png`.
-* `project_mask_to_garment_mesh (L126-L221)` — Front-view projection search across horizontal axes/signs onto `garment_mask.png` -> `garment_layer.obj`.
-* `_build_uniform_laplacian (L224-L240)`, `_sample_oriented_garment_surface (L243-L274)` (deterministic vertices + centroids + edge midpoints), `compute_cloth_penetration_rate (L277-L301)` — SDF and sparse Laplacian primitives.
-* `solve_sdf_penetration (L304-L435)` — 2-phase SDF + L2 + annealed Laplacian penetration solver with exact residual clearance polish (`< 1.0%`) -> `inner_body_opt.obj`.
-* `run_stage2c_disentangle (L438-L598)` — End-to-end Stage 2C runner with `SubprocessVRAMMonitor`, metadata JSON, and markdown logging.
-* `main (L601-L635)` — CLI entrypoint supporting orchestrator and `--sam2-worker` modes.
+* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L296)`
+* `project_mask_to_garment_mesh (L299-L411)` (exports `garment_layer.obj` + `garment_layer_raw.obj`)
+* `_build_uniform_laplacian (L414-L430)`, `_extract_unique_edges (L433-L441)`, `_sample_oriented_garment_surface (L444-L474)`
+* `_build_anatomy_freeze_mask (L477-L519)`, `compute_cloth_penetration_rate (L522-L548)`, `solve_sdf_penetration (L551-L756)`
+* `run_stage2c_disentangle (L759-L935)`, `main (L938-L974)`
 
 ### `src/evaluate.py`
-* `_load_trimesh (L39-L51)`, `extract_foreground_mask (L54-L110)`, `_rotate_y_axis (L113-L126)` — Mesh loading and foreground extraction.
-* `render_mesh_orthographic (L129-L220)` — Headless painter's-algorithm RGB + silhouette renderer.
-* `_crop_and_normalize_mask (L223-L240)`, `compute_silhouette_iou (L243-L251)` — Silhouette IoU metric.
-* `_extract_anatomical_landmarks (L254-L303)`, `compute_landmark_reprojection_error (L306-L313)` — 2D landmark error metric.
-* `_crop_face_region (L316-L336)`, `compute_multiview_identity_similarity (L339-L394)` — Multi-view identity similarity (Eq. 1).
-* `evaluate_against_3d_gt (L397-L422)` — Optional 3D GT Chamfer / P2S / normal error hook.
-* `_read_json_if_exists (L425-L429)`, `_save_ablation_figure (L432-L465)` — Metadata loader and 5-panel visual comparison figure.
-* `run_stage3_evaluation (L468-L713)` — Populates 3-row Ablation Table, `report/eval_metrics.json`, and `report/ablation_renders.png` (locks LHM baseline to front T-pose view).
-* `main (L716-L730)` — CLI entrypoint wrapped in `run_with_diagnostics`.
+* `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `render_mesh_orthographic (L131-L222)`
+* `compute_silhouette_iou (L245-L253)`, `compute_landmark_reprojection_error (L308-L315)`, `compute_multiview_identity_similarity (L341-L396)`
+* `evaluate_against_3d_gt (L399-L424)`, `_save_ablation_figure (L434-L467)`, `run_stage3_evaluation (L470-L724)`, `main (L727-L741)`
 
 ### `src/batch_evaluate.py`
-* `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)` — Naturally sorted input image discovery.
-* `_archive_subject_outputs (L75-L102)`, `_run_single_subject (L105-L130)` — Per-subject Stages 1–3 runner & archival to `outputs/batch/<subject_id>/`.
-* `_mean_std (L133-L145)`, `_build_batch_markdown (L148-L218)`, `_stack_ablation_gallery (L221-L250)` — Aggregate Mean +/- Std tables and stacked gallery image.
-* `run_batch_evaluation (L253-L368)`, `main (L371-L389)` — Resume-safe batch orchestrator & CLI entrypoint.
+* `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`
+* `_run_single_subject (L119-L147)`, `_mean_std (L150-L162)`, `_build_batch_markdown (L165-L235)`, `_stack_ablation_gallery (L238-L267)`
+* `run_batch_evaluation (L270-L385)`, `main (L388-L406)`

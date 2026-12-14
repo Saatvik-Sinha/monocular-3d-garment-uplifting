@@ -31,6 +31,7 @@ from src.utils_io import (
     StageProfiler,
     ensure_dir,
     load_config,
+    load_rgb_image_safe,
     run_with_diagnostics,
     update_results_markdown,
 )
@@ -69,7 +70,7 @@ def _run_trellis_worker(
         f"[TRELLIS Worker] Loading {checkpoint} | ATTN_BACKEND={attn_backend} | "
         f"SPCONV_ALGO={spconv_algo} | torch={torch.__version__} | cuda={torch.cuda.is_available()}"
     )
-    image = Image.open(str(input_image)).convert("RGB")
+    image = load_rgb_image_safe(input_image, max_side=1280)
 
     pipeline = TrellisImageTo3DPipeline.from_pretrained(checkpoint)
     pipeline.cuda()

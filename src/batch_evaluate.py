@@ -102,6 +102,20 @@ def _archive_subject_outputs(
     )
 
 
+def _archive_stage_logs(cfg: Dict[str, Any], subject_dir: Path) -> None:
+    """Copy per-stage run logs into ``outputs/batch/<subject_id>/logs/`` (even on failure)."""
+    logs_dir = ensure_dir(subject_dir / "logs")
+    log_candidates = [
+        Path(cfg["paths"]["stage1_lhm"]) / "lhm_run.log",
+        Path(cfg["paths"]["stage2a_trellis"]) / "trellis_run.log",
+        Path(cfg["paths"]["stage2b_smplerx"]) / "smplerx_run.log",
+        Path(cfg["paths"]["stage2c_disentangle"]) / "sam2_run.log",
+    ]
+    for src in log_candidates:
+        if src.is_file():
+            shutil.copy2(src, logs_dir / src.name)
+
+
 def _run_single_subject(
     config_path: str | Path,
     image_path: Path,
@@ -111,23 +125,26 @@ def _run_single_subject(
     cfg = load_config(config_path)
     print(f"\n{'=' * 72}\n[Batch] Running subject: {image_path.stem} ({image_path.name})\n{'=' * 72}")
 
-    run_stage1_baseline(config_path=config_path, input_image=image_path)
-    clear_gpu_memory()
+    try:
+        run_stage1_baseline(config_path=config_path, input_image=image_path)
+        clear_gpu_memory()
 
-    run_stage2a_trellis(config_path=config_path, input_image=image_path)
-    clear_gpu_memory()
+        run_stage2a_trellis(config_path=config_path, input_image=image_path)
+        clear_gpu_memory()
 
-    run_stage2b_smplerx(config_path=config_path, input_image=image_path)
-    clear_gpu_memory()
+        run_stage2b_smplerx(config_path=config_path, input_image=image_path)
+        clear_gpu_memory()
 
-    run_stage2c_disentangle(config_path=config_path, input_image=image_path)
-    clear_gpu_memory()
+        run_stage2c_disentangle(config_path=config_path, input_image=image_path)
+        clear_gpu_memory()
 
-    eval_summary = run_stage3_evaluation(config_path=config_path, input_image=image_path)
-    clear_gpu_memory()
+        eval_summary = run_stage3_evaluation(config_path=config_path, input_image=image_path)
+        clear_gpu_memory()
 
-    _archive_subject_outputs(cfg=cfg, subject_dir=subject_dir, eval_summary=eval_summary)
-    return eval_summary
+        _archive_subject_outputs(cfg=cfg, subject_dir=subject_dir, eval_summary=eval_summary)
+        return eval_summary
+    finally:
+        _archive_stage_logs(cfg=cfg, subject_dir=subject_dir)
 
 
 def _mean_std(values: Sequence[float]) -> Dict[str, float]:

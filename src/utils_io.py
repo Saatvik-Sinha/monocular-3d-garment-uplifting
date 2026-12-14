@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gc
 import subprocess
+import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
@@ -404,4 +405,90 @@ def run_streamed(
             f"Command exited with code {rc}: {' '.join(str_cmd)}\n"
             "--- Last output lines ---\n" + "\n".join(tail)
         )
+
+
+def load_rgb_image_safe(
+    image_path: str | Path,
+    max_side: Optional[int] = 1280,
+) -> Any:
+    """Load any RGB image (JPEG, PNG, WebP, or AVIF renamed to .jpg) as a PIL RGB Image.
+
+    Applies EXIF orientation and optionally downscales oversized images so
+    max(H, W) <= max_side. Uses system ``ffmpeg`` (preinstalled on Colab) as a
+    zero-dependency fallback when Pillow cannot natively decode AVIF/HEIF.
+    """
+    from PIL import Image, ImageOps
+
+    src = Path(image_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Input image not found: {src}")
+
+    img: Optional[Any] = None
+    pil_err: Optional[Exception] = None
+    try:
+        with Image.open(str(src)) as opened:
+            img = ImageOps.exif_transpose(opened).convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        pil_err = exc
+
+    if img is None:
+        # Fallback 1: transcode AVIF/HEIF/non-standard containers via system ffmpeg
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp_png = Path(tmp.name)
+        try:
+            res = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-frames:v", "1", str(tmp_png)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if res.returncode == 0 and tmp_png.is_file() and tmp_png.stat().st_size > 0:
+                with Image.open(str(tmp_png)) as opened:
+                    img = opened.convert("RGB")
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            tmp_png.unlink(missing_ok=True)
+
+    if img is None:
+        # Fallback 2: imageio (if it has an AVIF/freeimage plugin)
+        try:
+            import imageio.v3 as iio
+
+            arr = iio.imread(str(src))
+            img = Image.fromarray(arr).convert("RGB")
+        except Exception:  # noqa: BLE001
+            pass
+
+    if img is None:
+        raise RuntimeError(
+            f"Unable to decode input image '{src}' (likely AVIF/HEIF without ffmpeg). "
+            f"Original PIL error: {pil_err}"
+        )
+
+    if max_side is not None and max(img.size) > max_side:
+        scale = float(max_side) / float(max(img.size))
+        new_w = max(1, int(round(img.width * scale)))
+        new_h = max(1, int(round(img.height * scale)))
+        img = img.resize((new_w, new_h), Image.LANCZOS)
+
+    return img
+
+
+def save_sanitized_image(
+    image_path: str | Path,
+    dst_path: str | Path,
+    max_side: Optional[int] = 1280,
+    fmt: str = "PNG",
+) -> Path:
+    """Decode ``image_path`` via ``load_rgb_image_safe`` and save clean RGB image to ``dst_path``."""
+    dst = Path(dst_path)
+    ensure_dir(dst.parent)
+    img = load_rgb_image_safe(image_path, max_side=max_side)
+    save_kwargs: Dict[str, Any] = {}
+    if fmt.upper() == "JPEG":
+        save_kwargs["quality"] = 95
+    img.save(str(dst), format=fmt.upper(), **save_kwargs)
+    return dst
+
 
