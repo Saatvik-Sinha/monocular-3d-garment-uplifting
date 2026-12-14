@@ -282,16 +282,12 @@ def _run_sam2_worker(
             best_idx = idx
 
     raw_mask = masks[best_idx] > 0
-    cleaned_mask = _clean_garment_mask(raw_mask)
-    if cleaned_mask.mean() < 0.02:
-        cleaned_mask = raw_mask
-
-    binary_mask = cleaned_mask.astype(np.uint8) * 255
+    binary_mask = raw_mask.astype(np.uint8) * 255
     ensure_dir(output_mask.parent)
     Image.fromarray(binary_mask, mode="L").save(str(output_mask))
     fg_pct = 100.0 * float(np.mean(binary_mask > 0))
     print(
-        f"[SAM 2 Worker] Saved cleaned garment mask -> {output_mask} "
+        f"[SAM 2 Worker] Saved raw garment mask -> {output_mask} "
         f"(score={float(scores[best_idx]):.3f}, fg={fg_pct:.1f}%)"
     )
 
@@ -858,6 +854,19 @@ def run_stage2c_disentangle(
                 raise RuntimeError(
                     f"SAM 2 worker exited with code {return_code}. See log at {log_path}"
                 )
+
+    # Apply morphological closing + hole fill + small-island removal in main orchestrator env (has scipy)
+    import numpy as np
+    from PIL import Image
+
+    raw_mask_arr = np.array(Image.open(str(output_mask)).convert("L")) > 127
+    cleaned_mask = _clean_garment_mask(raw_mask_arr)
+    if cleaned_mask.mean() >= 0.02:
+        Image.fromarray(cleaned_mask.astype(np.uint8) * 255, mode="L").save(str(output_mask))
+        print(
+            f"[Stage 2C] Cleaned garment mask (closing + hole-fill + island removal): "
+            f"fg={100.0 * float(raw_mask_arr.mean()):.1f}% -> {100.0 * float(cleaned_mask.mean()):.1f}%"
+        )
 
     print("[Stage 2C] Step 2/3: Projecting 2D garment mask onto trellis_full.obj...")
     proj_stats = project_mask_to_garment_mesh(

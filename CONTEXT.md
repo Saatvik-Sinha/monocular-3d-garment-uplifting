@@ -131,11 +131,11 @@
 * `align_smplx_to_trellis (L308-L515)`, `run_stage2b_smplerx (L518-L769)`, `main (L772-L790)`
 
 ### `src/stage2c_disentangle.py`
-* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L296)`
-* `project_mask_to_garment_mesh (L299-L411)` (exports `garment_layer.obj` + `garment_layer_raw.obj`)
-* `_build_uniform_laplacian (L414-L430)`, `_extract_unique_edges (L433-L441)`, `_sample_oriented_garment_surface (L444-L474)`
-* `_build_anatomy_freeze_mask (L477-L519)`, `compute_cloth_penetration_rate (L522-L548)`, `solve_sdf_penetration (L551-L756)`
-* `run_stage2c_disentangle (L759-L935)`, `main (L938-L974)`
+* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L292)`
+* `project_mask_to_garment_mesh (L295-L407)` (exports `garment_layer.obj` + `garment_layer_raw.obj`)
+* `_build_uniform_laplacian (L410-L426)`, `_extract_unique_edges (L429-L437)`, `_sample_oriented_garment_surface (L440-L470)`
+* `_build_anatomy_freeze_mask (L473-L515)`, `compute_cloth_penetration_rate (L518-L544)`, `solve_sdf_penetration (L547-L752)`
+* `run_stage2c_disentangle (L755-L944)` (runs `_clean_garment_mask` in main orchestrator env after SAM 2 worker), `main (L947-L983)`
 
 ### `src/evaluate.py`
 * `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `render_mesh_orthographic (L131-L222)`
