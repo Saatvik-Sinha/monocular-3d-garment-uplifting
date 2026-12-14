@@ -133,10 +133,12 @@ def render_mesh_orthographic(
     image_size: Tuple[int, int] = (384, 384),
     yaw_deg: float = 0.0,
     flip_up: bool = True,
+    canonical_z_front: bool = False,
 ) -> Tuple[Any, Any]:
     """Software-render one or more meshes to (rgb_uint8, mask_bool) via painter's algorithm.
 
-    Zero OpenGL/EGL dependencies so it works reliably on headless Colab runtimes.
+    When ``canonical_z_front=True``, uses the exact canonical frame (+X right,
+    +Y up, +Z toward camera) so ``yaw_deg=0.0`` always renders the front view.
     """
     import numpy as np
     from PIL import Image, ImageDraw
@@ -146,10 +148,13 @@ def render_mesh_orthographic(
     centroid = all_verts.mean(axis=0)
     centered_all = all_verts - centroid
     extents = centered_all.max(axis=0) - centered_all.min(axis=0)
-    up_axis = int(np.argmax(extents))
-    other = [a for a in (0, 1, 2) if a != up_axis]
-    horiz_axis = other[0] if extents[other[0]] >= extents[other[1]] else other[1]
-    depth_axis = other[1] if horiz_axis == other[0] else other[0]
+    if canonical_z_front:
+        horiz_axis, up_axis, depth_axis = 0, 1, 2
+    else:
+        up_axis = int(np.argmax(extents))
+        other = [a for a in (0, 1, 2) if a != up_axis]
+        horiz_axis = other[0] if extents[other[0]] >= extents[other[1]] else other[1]
+        depth_axis = other[1] if horiz_axis == other[0] else other[0]
 
     max_ext = float(max(extents[up_axis], extents[horiz_axis], 1e-6))
     scale = 0.86 * min(w, h) / max_ext
@@ -344,6 +349,7 @@ def compute_multiview_identity_similarity(
     meshes: Sequence[Tuple[Any, Tuple[int, int, int]]],
     yaw_angles: Sequence[float] = (-30.0, -15.0, 15.0, 30.0),
     flip_up: bool = True,
+    canonical_z_front: bool = False,
     arcface_weights_path: Optional[Path] = None,
 ) -> float:
     """Compute multi-view face identity cosine similarity (1 - L_id, Eq. 1) across yaw angles."""
@@ -352,7 +358,13 @@ def compute_multiview_identity_similarity(
     ref_face = _crop_face_region(input_rgb, input_fg_mask, out_size=112)
     rendered_faces: List[Any] = []
     for yaw in yaw_angles:
-        r_rgb, r_mask = render_mesh_orthographic(meshes, image_size=(256, 256), yaw_deg=yaw, flip_up=flip_up)
+        r_rgb, r_mask = render_mesh_orthographic(
+            meshes,
+            image_size=(256, 256),
+            yaw_deg=yaw,
+            flip_up=flip_up,
+            canonical_z_front=canonical_z_front,
+        )
         rendered_faces.append(_crop_face_region(r_rgb, r_mask, out_size=112))
 
     try:
@@ -483,8 +495,14 @@ def run_stage3_evaluation(
     resolved_input = resolve_input_image(cfg, input_image=input_image)
     garment_mask_path = Path(cfg["stage2c_disentangle"]["output_mask"]).resolve()
     baseline_obj = Path(cfg["stage1_lhm"]["output_mesh"]).resolve()
-    trellis_obj = Path(cfg["stage2a_trellis"]["output_obj"]).resolve()
     inner_before_obj = Path(cfg["stage2b_smplerx"]["output_inner_body"]).resolve()
+    trellis_aligned_obj = inner_before_obj.parent / "trellis_aligned.obj"
+    use_canonical_z = trellis_aligned_obj.is_file()
+    trellis_obj = (
+        trellis_aligned_obj.resolve()
+        if use_canonical_z
+        else Path(cfg["stage2a_trellis"]["output_obj"]).resolve()
+    )
     garment_obj = Path(cfg["stage2c_disentangle"]["output_garment_obj"]).resolve()
     inner_after_obj = Path(cfg["stage2c_disentangle"]["output_inner_body_opt"]).resolve()
 
@@ -503,11 +521,12 @@ def run_stage3_evaluation(
         m_garment = _load_trimesh(garment_obj)
         m_inner_after = _load_trimesh(inner_after_obj)
 
-        # Pick best front-facing yaw maximizing Silhouette IoU (or fixed yaws when specified)
+        # Pick best front-facing yaw maximizing Silhouette IoU (or fixed +Z front when canonicalized)
         def _eval_variant(
             label: str,
             mesh_layers: Sequence[Tuple[Any, Tuple[int, int, int]]],
             candidate_yaws: Sequence[float] = (0.0, 90.0, 180.0, 270.0),
+            canonical_z_front: bool = False,
         ) -> Tuple[Dict[str, float], Any]:
             best_iou = -1.0
             best_yaw = float(candidate_yaws[0])
@@ -515,7 +534,11 @@ def run_stage3_evaluation(
             best_mask = None
             for cand_yaw in candidate_yaws:
                 r_rgb, r_mask = render_mesh_orthographic(
-                    mesh_layers, image_size=(384, 384), yaw_deg=cand_yaw, flip_up=True
+                    mesh_layers,
+                    image_size=(384, 384),
+                    yaw_deg=cand_yaw,
+                    flip_up=True,
+                    canonical_z_front=canonical_z_front,
                 )
                 iou = compute_silhouette_iou(r_mask, fg_mask)
                 if iou > best_iou:
@@ -531,6 +554,7 @@ def run_stage3_evaluation(
                 meshes=mesh_layers,
                 yaw_angles=[best_yaw + a for a in yaw_angles],
                 flip_up=True,
+                canonical_z_front=canonical_z_front,
                 arcface_weights_path=arcface_path if arcface_path.is_file() else None,
             )
             print(
@@ -551,14 +575,21 @@ def run_stage3_evaluation(
             "1. Baseline (LHM-MINI)",
             [(m_baseline, (130, 170, 215))],
             candidate_yaws=(0.0, 180.0),
+            canonical_z_front=False,
         )
+        # Lock BOTH Col 4 (Before SDF Fix) and Col 5 (Full Track B) to the exact same +Z front camera
+        front_yaws = (0.0,) if use_canonical_z else (0.0, 90.0, 180.0, 270.0)
         v2_metrics, r_v2 = _eval_variant(
             "2. TRELLIS + SMPLer-X (Before Fix)",
             [(m_inner_before, (225, 130, 120)), (m_trellis, (110, 185, 165))],
+            candidate_yaws=front_yaws,
+            canonical_z_front=use_canonical_z,
         )
         v3_metrics, r_v3 = _eval_variant(
             "3. Full Track B (Disentangled + SDF Fix)",
             [(m_inner_after, (220, 180, 155)), (m_garment, (95, 160, 220))],
+            candidate_yaws=front_yaws,
+            canonical_z_front=use_canonical_z,
         )
 
         # Re-verify cloth-body penetration rates directly from exported meshes

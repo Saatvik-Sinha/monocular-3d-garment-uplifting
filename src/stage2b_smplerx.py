@@ -470,6 +470,42 @@ def align_smplx_to_trellis(
     aligned_front_h /= max(float(np.linalg.norm(aligned_front_h)), 1e-8)
     front_facing_dot = float(np.dot(aligned_front_h, trellis_front_vec))
 
+    # Step 4: Canonicalize BOTH trellis_full and inner_body into a single shared
+    # right-handed frame: +Y = up, +Z = camera-facing front (SMPL-X face normal), +X = right.
+    up_axis_vec = np.zeros(3, dtype=np.float64)
+    up_axis_vec[tgt_up_axis] = 1.0
+    z_canon = trellis_front_vec / max(float(np.linalg.norm(trellis_front_vec)), 1e-8)
+    x_canon = np.cross(up_axis_vec, z_canon)
+    x_canon /= max(float(np.linalg.norm(x_canon)), 1e-8)
+    # Rows of R_canon map world -> canonical (+X right, +Y up, +Z front)
+    r_canon = np.vstack([x_canon, up_axis_vec, z_canon])
+    if np.linalg.det(r_canon) < 0.0:
+        r_canon[0] *= -1.0
+
+    v_tgt_canon = v_tgt @ r_canon.T
+    cur_verts_canon = cur_verts @ r_canon.T
+
+    # Step 5: Torso-specific Z-depth centering so SMPL-X back/buttocks do not protrude
+    # behind TRELLIS (full-body bbox Z is biased forward by toes/shoes).
+    y_min_t, y_max_t = float(v_tgt_canon[:, 1].min()), float(v_tgt_canon[:, 1].max())
+    h_t = max(y_max_t - y_min_t, 1e-6)
+    rel_top_t = 1.0 - (v_tgt_canon[:, 1] - y_min_t) / h_t
+    rel_top_s = 1.0 - (cur_verts_canon[:, 1] - y_min_t) / h_t
+    torso_t = (rel_top_t >= 0.22) & (rel_top_t <= 0.62)
+    torso_s = (rel_top_s >= 0.22) & (rel_top_s <= 0.62)
+    torso_z_shift = 0.0
+    if np.any(torso_t) and np.any(torso_s):
+        tgt_torso_z_mid = 0.5 * (
+            float(np.percentile(v_tgt_canon[torso_t, 2], 5))
+            + float(np.percentile(v_tgt_canon[torso_t, 2], 95))
+        )
+        src_torso_z_mid = 0.5 * (
+            float(np.percentile(cur_verts_canon[torso_s, 2], 5))
+            + float(np.percentile(cur_verts_canon[torso_s, 2], 95))
+        )
+        torso_z_shift = tgt_torso_z_mid - src_torso_z_mid
+        cur_verts_canon[:, 2] += torso_z_shift
+
     # Compute selected yaw angle (deg) of trellis_front_vec in the horizontal plane
     selected_yaw_deg = round(
         math.degrees(math.atan2(float(trellis_front_vec[horiz_axes[0]]), float(trellis_front_vec[horiz_axes[1]]))),
@@ -477,30 +513,48 @@ def align_smplx_to_trellis(
     )
 
     final_chamfer = _symmetric_chamfer(
-        _subsample_points(cur_verts, 2000),
-        tgt_sub + tgt_bbox_center,
-        cKDTree(tgt_sub + tgt_bbox_center),
+        _subsample_points(cur_verts_canon, 2000),
+        _subsample_points(v_tgt_canon, 3000),
+        cKDTree(_subsample_points(v_tgt_canon, 3000)),
     )
-    final_iou = _bbox_iou_3d(cur_verts, v_tgt)
+    final_iou = _bbox_iou_3d(cur_verts_canon, v_tgt_canon)
 
     ensure_dir(target_inner_body_path.parent)
     aligned_mesh = trimesh.Trimesh(
-        vertices=cur_verts,
+        vertices=cur_verts_canon,
         faces=np.asarray(src_mesh.faces),
         process=False,
     )
     aligned_mesh.export(str(target_inner_body_path))
 
+    # Export matching canonicalized TRELLIS mesh in the exact same +Y up, +Z front frame
+    trellis_aligned_path = target_inner_body_path.parent / "trellis_aligned.obj"
+    trellis_canon_mesh = trimesh.Trimesh(
+        vertices=v_tgt_canon,
+        faces=np.asarray(tgt_mesh.faces),
+        process=False,
+    )
+    trellis_canon_mesh.export(str(trellis_aligned_path))
+
+    # Combined rotation & translation from raw SMPL-X -> canonical +Z front frame
+    final_rot = r_canon @ cum_rot
+    final_trans = (r_canon @ cum_trans) + np.array([0.0, 0.0, torso_z_shift], dtype=np.float64)
+
     transform_payload: Dict[str, Any] = {
-        "convention": "v_aligned = scale * (R @ v_raw_smplx) + translation",
+        "convention": "v_aligned = scale * (R @ v_raw_smplx) + translation (canonical: +Y up, +Z front, +X right)",
+        "canonical_frame": "+Y up, +Z front, +X right",
+        "trellis_aligned_mesh": str(trellis_aligned_path.resolve()),
         "scale": round(float(cum_scale), 6),
-        "rotation_matrix": [[round(float(x), 6) for x in row] for row in cum_rot],
-        "translation": [round(float(x), 6) for x in cum_trans],
+        "rotation_matrix": [[round(float(x), 6) for x in row] for row in final_rot],
+        "translation": [round(float(x), 6) for x in final_trans],
+        "canonical_rotation_matrix": [[round(float(x), 6) for x in row] for row in r_canon],
+        "torso_z_shift": round(float(torso_z_shift), 6),
         "canonical_rotation_index": int(best_idx),
         "selected_yaw_deg": float(selected_yaw_deg),
         "front_facing_dot": round(front_facing_dot, 4),
         "smplx_front_vec": [round(float(x), 4) for x in smplx_front_vec],
-        "trellis_front_vec": [round(float(x), 4) for x in trellis_front_vec],
+        "trellis_front_vec": [0.0, 0.0, 1.0],
+        "raw_trellis_front_vec": [round(float(x), 4) for x in trellis_front_vec],
         "front_silhouette_iou_2d": round(float(best_sil_iou), 4),
         "initial_chamfer": round(float(best_chamfer), 6),
         "final_chamfer": round(float(final_chamfer), 6),

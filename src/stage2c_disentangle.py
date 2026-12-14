@@ -362,12 +362,14 @@ def project_mask_to_garment_mesh(
             candidate_u_norms.append(x_n)
             candidate_u_norms.append(1.0 - x_n)
 
+    # Lightly dilate garment mask by 2px so front torso/shoulder boundary faces are never dropped
+    mask_hit_img = binary_dilation(mask_img, iterations=2)
     best_vert_mask = None
     best_score = -1.0
     best_px = None
     for xn in candidate_u_norms:
         px_cand = np.clip(np.round(person_x0 + xn * (person_x1 - person_x0)).astype(int), 0, w - 1)
-        hits = mask_img[py_cand, px_cand]
+        hits = mask_hit_img[py_cand, px_cand]
         proj_canvas = np.zeros((h, w), dtype=bool)
         proj_canvas[py_cand, px_cand] = True
         inter = float(np.sum(proj_canvas & mask_img))
@@ -379,7 +381,7 @@ def project_mask_to_garment_mesh(
             best_px = px_cand
 
     assert best_vert_mask is not None and best_px is not None
-    # Exclude head/neck (top 14%) and feet (bottom 8%) from garment extraction
+    # Exclude head/neck (top 14%) and feet (bottom 8%); keep BOTH front (+Z) and back (-Z) faces
     best_vert_mask = best_vert_mask & (yn >= 0.14) & (yn <= 0.92)
 
     if best_vert_mask.mean() < 0.08:
@@ -464,7 +466,13 @@ def _sample_oriented_garment_surface(
     norms = np.linalg.norm(all_nrm, axis=1, keepdims=True)
     all_nrm = np.divide(all_nrm, np.maximum(norms, 1e-8))
 
-    radial = all_pts - body_centroid[None, :]
+    # Orient normals strictly outward away from the vertical body medial axis (cx, y_i, cz)
+    # so high shoulders and wide skirt hems are never flipped inward.
+    extents = all_pts.max(axis=0) - all_pts.min(axis=0)
+    up_ax = int(np.argmax(extents))
+    medial = np.repeat(body_centroid[None, :], len(all_pts), axis=0)
+    medial[:, up_ax] = all_pts[:, up_ax]
+    radial = all_pts - medial
     flip = np.sum(radial * all_nrm, axis=1) < 0.0
     all_nrm[flip] *= -1.0
     return all_pts, all_nrm
@@ -588,24 +596,26 @@ def solve_sdf_penetration(
 
     body_height = float(np.max(v0.max(axis=0) - v0.min(axis=0)))
     body_centroid = v0.mean(axis=0)
+    up_axis = int(np.argmax(v0.max(axis=0) - v0.min(axis=0)))
     proximity_band = 0.14 * max(body_height, 1e-4)
     eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
-    # Clamped max body adjustment: 1.5 cm equivalent assuming 170 cm canonical height
+    # Clamped max displacements (normalized to 170 cm canonical height):
+    # - Inner body: <= 1.5 cm (non-frozen garment-covered vertices only)
+    # - Garment layer: <= 4.0 cm (smooth cloth inflation, prevents spiky ribbons)
     max_body_disp = (1.5 / 170.0) * body_height
+    max_garment_disp = (4.0 / 170.0) * body_height
 
     # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
     active_body_mask = ~freeze_mask
 
-    # Outward-oriented garment vertex normals blended with radial outward direction
-    # so outward cloth lift never slides sideways at curved rims/armholes.
-    g_nrm0 = np.asarray(garment_mesh.vertex_normals, dtype=np.float64).copy()
-    g_nrm0 /= np.maximum(np.linalg.norm(g_nrm0, axis=1, keepdims=True), 1e-8)
-    g_radial = g0 - body_centroid[None, :]
-    g_nrm0[np.sum(g_radial * g_nrm0, axis=1) < 0.0] *= -1.0
-    g_rad_unit = g_radial / np.maximum(np.linalg.norm(g_radial, axis=1, keepdims=True), 1e-8)
-    g_out_dir = 0.65 * g_nrm0 + 0.35 * g_rad_unit
-    g_out_dir /= np.maximum(np.linalg.norm(g_out_dir, axis=1, keepdims=True), 1e-8)
+    # Smooth outward SMPL-X body vertex normals (oriented strictly away from vertical medial axis)
+    body_nrm0 = np.asarray(body_mesh.vertex_normals, dtype=np.float64).copy()
+    body_nrm0 /= np.maximum(np.linalg.norm(body_nrm0, axis=1, keepdims=True), 1e-8)
+    b_medial = np.repeat(body_centroid[None, :], len(v0), axis=0)
+    b_medial[:, up_axis] = v0[:, up_axis]
+    b_rad = v0 - b_medial
+    body_nrm0[np.sum(b_rad * body_nrm0, axis=1) < 0.0] *= -1.0
 
     lap_g = _build_uniform_laplacian(len(g0), garment_faces)
     lap_b = _build_uniform_laplacian(len(v0), body_faces)
@@ -621,18 +631,34 @@ def solve_sdf_penetration(
         )
         return pen, sd, nn_n, in_b
 
+    def _apply_garment_regularization(dg: Any, g_cur: Any, lap_iters: int = 3) -> Any:
+        # Edge-length spring regularization + multi-step Laplacian diffusion + hard 4.0 cm clamp
+        edge_vec = g_cur[e1] - g_cur[e0]
+        cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
+        strain = (cur_len - rest_edge_len) / cur_len
+        spring_force = strain[:, None] * edge_vec
+        edge_grad = np.zeros_like(dg)
+        np.add.at(edge_grad, e0, -spring_force)
+        np.add.at(edge_grad, e1, spring_force)
+        dg = dg - 0.08 * edge_grad
+        for _ in range(lap_iters):
+            dg = dg - 0.25 * (lap_g @ dg)
+        gn = np.linalg.norm(dg, axis=1, keepdims=True)
+        return dg * np.minimum(1.0, max_garment_disp / np.maximum(gn, 1e-12))
+
     pen_before, _, _, _ = _eval_pen(v0, g0)
     delta_g = np.zeros_like(g0)
     delta_v = np.zeros_like(v0)
     iters_run = 0
     stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Primary Garment-First Outward Offset (smooth cloth lifting over body)
-    phase_a_iters = min(max_iters, 120)
-    k_neighbors = min(6, len(g0))
+    # Phase A: Smooth Garment-First Outward Inflation using SMPL-X body outward normals
+    # (never noisy/inverted garment face normals) + multi-step Laplacian diffusion.
+    phase_a_iters = min(max_iters, 100)
+    k_neighbors = min(10, len(g0))
     for _ in range(phase_a_iters):
         g_cur = g0 + delta_g
-        pen_cur, signed_d, nn_nrm, in_band = _eval_pen(v0, g_cur)
+        pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
         if pen_cur < stop_threshold:
             break
         iters_run += 1
@@ -642,48 +668,43 @@ def solve_sdf_penetration(
             break
 
         viol_pts = v0[viol_mask]
-        viol_depth = (signed_d[viol_mask] + eps)
+        viol_depth = signed_d[viol_mask] + eps
+        viol_body_nrm = body_nrm0[viol_mask]
+
         g_vert_tree = cKDTree(g_cur)
         d_k, idx_k = g_vert_tree.query(viol_pts, k=k_neighbors, workers=-1)
         if k_neighbors == 1:
             d_k = d_k[:, None]
             idx_k = idx_k[:, None]
 
-        # Inverse-distance weighted outward push scattered to nearest garment vertices
         w_k = 1.0 / np.maximum(d_k, 1e-4)
         w_k /= np.sum(w_k, axis=1, keepdims=True)
-        push_mag = np.zeros(len(g0), dtype=np.float64)
-        count_w = np.zeros(len(g0), dtype=np.float64)
-        np.add.at(push_mag, idx_k, viol_depth[:, None] * w_k)
-        np.add.at(count_w, idx_k, w_k)
-        avg_push = np.where(count_w > 0.0, push_mag / np.maximum(count_w, 1e-8), 0.0)
+        push_vec = np.zeros_like(g0)
+        w_sum = np.zeros(len(g0), dtype=np.float64)
+        for j in range(k_neighbors):
+            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_body_nrm)
+            np.add.at(w_sum, idx_k[:, j], w_k[:, j])
 
-        outward_step = np.minimum(0.60 * avg_push, 0.015 * body_height)[:, None] * g_out_dir
+        active_g = w_sum > 0.0
+        avg_push = np.zeros_like(g0)
+        avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
+        p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
+        outward_step = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
 
-        # Edge-length regularization gradient (mild spring toward rest lengths)
-        edge_vec = g_cur[e1] - g_cur[e0]
-        cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
-        strain = (cur_len - rest_edge_len) / cur_len
-        spring_force = (strain[:, None] * edge_vec)
-        edge_grad = np.zeros_like(g0)
-        np.add.at(edge_grad, e0, -spring_force)
-        np.add.at(edge_grad, e1, spring_force)
-
-        lap_grad = lap_g @ delta_g
-        delta_g = delta_g + outward_step - 0.18 * lambda_lap * lap_grad - 0.08 * edge_grad
+        delta_g = _apply_garment_regularization(delta_g + 0.55 * outward_step, g0 + delta_g, lap_iters=3)
 
     # Phase B: Secondary Bounded, Clamped Inward Body Adjustment (<= 1.5 cm, non-frozen only)
     for _ in range(80):
         v_cur = v0 + delta_v
         g_cur = g0 + delta_g
-        pen_cur, signed_d, nn_nrm, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
         if pen_cur < stop_threshold:
             break
         iters_run += 1
 
         viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        grad_pen = (2.5 * viol[:, None]) * nn_nrm
-        grad_lap = (0.15 * lambda_lap) * (lap_b @ delta_v)
+        grad_pen = (2.2 * viol[:, None]) * body_nrm0
+        grad_lap = (0.20 * lambda_lap) * (lap_b @ delta_v)
         step = step_size * (grad_pen + grad_lap)
         step[freeze_mask] = 0.0
         delta_v -= step
@@ -691,15 +712,14 @@ def solve_sdf_penetration(
 
         # Hard anatomical clamp: <= 1.5 cm equivalent on every body vertex
         d_norms = np.linalg.norm(delta_v, axis=1, keepdims=True)
-        clamp_scale = np.minimum(1.0, max_body_disp / np.maximum(d_norms, 1e-12))
-        delta_v *= clamp_scale
+        delta_v *= np.minimum(1.0, max_body_disp / np.maximum(d_norms, 1e-12))
 
-    # Phase C: Targeted outward garment micro-lift along exact penetration normals
+    # Phase C: Smooth Residual Garment Micro-Lift (still clamped <= 4.0 cm + diffused)
     k_polish = min(12, len(g0))
-    for _ in range(100):
+    for _ in range(60):
         v_cur = v0 + delta_v
         g_cur = g0 + delta_g
-        pen_cur, signed_d, nn_nrm, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
         if pen_cur < stop_threshold:
             break
         iters_run += 1
@@ -709,7 +729,7 @@ def solve_sdf_penetration(
             break
         viol_pts = v_cur[viol_mask]
         viol_depth = signed_d[viol_mask] + eps
-        viol_nrm = nn_nrm[viol_mask]
+        viol_body_nrm = body_nrm0[viol_mask]
 
         g_vert_tree = cKDTree(g_cur)
         d_k, idx_k = g_vert_tree.query(viol_pts, k=k_polish, workers=-1)
@@ -717,26 +737,20 @@ def solve_sdf_penetration(
             d_k = d_k[:, None]
             idx_k = idx_k[:, None]
 
-        # Weight local garment patch smoothly by inverse distance and push along exact nn_nrm
         w_k = 1.0 / np.maximum(d_k, 1e-4)
         w_k /= np.sum(w_k, axis=1, keepdims=True)
         push_vec = np.zeros_like(g0)
         w_sum = np.zeros(len(g0), dtype=np.float64)
         for j in range(k_polish):
-            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_nrm)
+            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_body_nrm)
             np.add.at(w_sum, idx_k[:, j], w_k[:, j])
 
-        lifted_mask = w_sum > 0.0
-        avg_vec = np.zeros_like(g0)
-        avg_vec[lifted_mask] = push_vec[lifted_mask] / w_sum[lifted_mask, None]
-        v_norms = np.linalg.norm(avg_vec, axis=1, keepdims=True)
-        step_vec = avg_vec * np.minimum(1.0, (0.018 * body_height) / np.maximum(v_norms, 1e-12))
-        delta_g += 0.85 * step_vec
-
-        # Smooth only non-lifted neighboring garment vertices so cloth transitions cleanly
-        lap_step = 0.06 * (lap_g @ delta_g)
-        lap_step[lifted_mask] = 0.0
-        delta_g -= lap_step
+        active_g = w_sum > 0.0
+        avg_push = np.zeros_like(g0)
+        avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
+        p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
+        step_vec = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
+        delta_g = _apply_garment_regularization(delta_g + 0.65 * step_vec, g0 + delta_g, lap_iters=2)
 
     v_opt = v0 + delta_v
     g_opt = g0 + delta_g
@@ -790,9 +804,16 @@ def run_stage2c_disentangle(
     hw_cfg = cfg["hardware"]
 
     resolved_input = resolve_input_image(cfg, input_image=input_image)
-    resolved_trellis_obj = Path(trellis_obj or cfg["stage2a_trellis"]["output_obj"]).resolve()
     resolved_inner_body = Path(inner_body_obj or cfg["stage2b_smplerx"]["output_inner_body"]).resolve()
     alignment_json = Path(cfg["stage2b_smplerx"]["alignment_transform"]).resolve()
+    # Prefer Stage 2B's canonicalized trellis_aligned.obj (+Y up, +Z front) when present
+    trellis_aligned_candidate = resolved_inner_body.parent / "trellis_aligned.obj"
+    if trellis_obj is not None:
+        resolved_trellis_obj = Path(trellis_obj).resolve()
+    elif trellis_aligned_candidate.is_file():
+        resolved_trellis_obj = trellis_aligned_candidate.resolve()
+    else:
+        resolved_trellis_obj = Path(cfg["stage2a_trellis"]["output_obj"]).resolve()
     resolved_sam2_dir = Path(sam2_dir or stage_cfg["sam2_dir"]).resolve()
 
     if not resolved_trellis_obj.is_file():

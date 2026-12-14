@@ -83,9 +83,9 @@
 
 ### Checkpoint A (Fixes 1–4)
 * **Fix 1 (`src/utils_io.py`, `src/stage1_baseline_lhm.py`, `src/stage2a_trellis.py`, `src/batch_evaluate.py`)**: Diagnosed 4/11 Stage 1 failures (`subject4, 6, 7, 9`) as **AVIF images renamed to `.jpg`** (and `subject1.jpg` as WebP). Added `load_rgb_image_safe()` / `save_sanitized_image()` (PIL + `ffmpeg` fallback + EXIF transpose + `<=1280px` cap) across all stages; Stage 1 now stages clean RGB PNGs and archives `lhm_run_<subject>.log`; `batch_evaluate.py` archives all stage logs in `finally:` even on failure.
-* **Fix 2 (`src/stage2b_smplerx.py`)**: Breaks 180° front/back symmetry using SMPL-X nose-to-head-center front vector (`_estimate_smplx_front_vector`) vs. TRELLIS front vector (`_estimate_trellis_front_vector`: 2D silhouette IoU + foot protrusion), locks rotations strictly to front hemisphere (`dot > 0.5`), clamps horizontal drift (`<= 6%` span) & vertical drift (`<= 3%` height), and logs `selected_yaw_deg` & `front_facing_dot`.
-* **Fix 3 (`src/stage2c_disentangle.py`)**: Derives structured 2D SAM 2 prompts (`build_sam2_prompts_from_inner_body`) from projected `inner_body.obj` (positive torso/hip/thigh points; explicit negative head/face, hands, feet, background points) and cleans `garment_mask.png` via `_clean_garment_mask` (5×5 closing + hole fill + small-island removal).
-* **Fix 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Non-destructive Garment-First + Frozen-Anatomy penetration solver: strictly freezes uncovered SMPL-X anatomy (`_build_anatomy_freeze_mask`: head/neck, hands, feet, outside garment = 0 displacement), primarily lifts `garment_layer.obj` outward (with Laplacian + edge-length regularization), applies bounded inward body adjustment (`<= 1.5 cm` equivalent) only to non-frozen garment-covered vertices until `< 1.0%`, and preserves `garment_layer_raw.obj` for exact pre-fix evaluation.
+* **Fix 2 (`src/stage2b_smplerx.py`)**: Breaks 180° front/back symmetry using SMPL-X nose-to-head-center front vector vs. TRELLIS front vector (2D silhouette IoU + foot protrusion), locks rotations strictly to front hemisphere (`dot > 0.5`), canonicalizes BOTH `inner_body.obj` and `trellis_aligned.obj` into a unified `+Y up, +Z front, +X right` frame, and centers SMPL-X torso Z-midpoint inside TRELLIS torso Z-bounds (preventing back/buttocks protrusion).
+* **Fix 3 (`src/stage2c_disentangle.py`)**: Derives structured 2D SAM 2 prompts (`build_sam2_prompts_from_inner_body`) from projected `inner_body.obj`, cleans `garment_mask.png` (`_clean_garment_mask`), and retains both front `+Z` and back `-Z` faces in `project_mask_to_garment_mesh` (with 2px boundary dilation).
+* **Fix 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Non-destructive Garment-First + Frozen-Anatomy penetration solver: strictly freezes head/neck, hands, feet (`_build_anatomy_freeze_mask`), orients garment normals away from the vertical medial axis, inflates penetrating garment vertices along smooth **SMPL-X body outward normals** with multi-step Laplacian diffusion + edge-length regularization + hard `<= 4.0 cm` garment clamp + `<= 1.5 cm` clamped non-frozen body adjustment until `< 1.0%`. `evaluate.py` locks both Col 4 and Col 5 to the canonical `+Z` front camera (`yaw=0°`).
 
 ---
 
@@ -128,19 +128,19 @@
 * `stage_single_frame_input (L49-L61)`, `discover_smplerx_params (L64-L74)`, `_generate_canonical_rotations (L77-L89)`
 * `_quick_fg_mask_from_image (L158-L186)`, `_project_points_2d_mask (L189-L218)`, `_mask_iou (L221-L226)`
 * `_estimate_smplx_front_vector (L229-L255)`, `_estimate_trellis_front_vector (L258-L305)` — Front/back symmetry breakers.
-* `align_smplx_to_trellis (L308-L515)`, `run_stage2b_smplerx (L518-L769)`, `main (L772-L790)`
+* `align_smplx_to_trellis (L308-L569)`, `run_stage2b_smplerx (L572-L823)`, `main (L826-L844)`
 
 ### `src/stage2c_disentangle.py`
 * `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L292)`
-* `project_mask_to_garment_mesh (L295-L407)` (exports `garment_layer.obj` + `garment_layer_raw.obj`)
-* `_build_uniform_laplacian (L410-L426)`, `_extract_unique_edges (L429-L437)`, `_sample_oriented_garment_surface (L440-L470)`
-* `_build_anatomy_freeze_mask (L473-L515)`, `compute_cloth_penetration_rate (L518-L544)`, `solve_sdf_penetration (L547-L776)`
-* `run_stage2c_disentangle (L779-L968)` (runs `_clean_garment_mask` in main orchestrator env after SAM 2 worker), `main (L971-L1007)`
+* `project_mask_to_garment_mesh (L295-L409)` (exports `garment_layer.obj` + `garment_layer_raw.obj`)
+* `_build_uniform_laplacian (L412-L428)`, `_extract_unique_edges (L431-L439)`, `_sample_oriented_garment_surface (L442-L478)`
+* `_build_anatomy_freeze_mask (L481-L523)`, `compute_cloth_penetration_rate (L526-L552)`, `solve_sdf_penetration (L555-L790)`
+* `run_stage2c_disentangle (L793-L989)` (runs `_clean_garment_mask` in main orchestrator env after SAM 2 worker), `main (L992-L1028)`
 
 ### `src/evaluate.py`
-* `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `render_mesh_orthographic (L131-L222)`
-* `compute_silhouette_iou (L245-L253)`, `compute_landmark_reprojection_error (L308-L315)`, `compute_multiview_identity_similarity (L341-L396)`
-* `evaluate_against_3d_gt (L399-L424)`, `_save_ablation_figure (L434-L467)`, `run_stage3_evaluation (L470-L724)`, `main (L727-L741)`
+* `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `render_mesh_orthographic (L131-L227)` (`canonical_z_front` support)
+* `compute_silhouette_iou (L250-L258)`, `compute_landmark_reprojection_error (L313-L320)`, `compute_multiview_identity_similarity (L346-L408)`
+* `evaluate_against_3d_gt (L411-L436)`, `_save_ablation_figure (L446-L479)`, `run_stage3_evaluation (L482-L755)`, `main (L758-L772)`
 
 ### `src/batch_evaluate.py`
 * `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`
