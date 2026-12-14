@@ -699,7 +699,7 @@ def solve_sdf_penetration(
     for _ in range(100):
         v_cur = v0 + delta_v
         g_cur = g0 + delta_g
-        pen_cur, signed_d, _, nn_nrm, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, nn_nrm, in_band = _eval_pen(v_cur, g_cur)
         if pen_cur < stop_threshold:
             break
         iters_run += 1
