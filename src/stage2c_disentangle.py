@@ -599,11 +599,13 @@ def solve_sdf_penetration(
     up_axis = int(np.argmax(v0.max(axis=0) - v0.min(axis=0)))
     proximity_band = 0.14 * max(body_height, 1e-4)
     eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
-    # Clamped max displacements (normalized to 170 cm canonical height):
-    # - Inner body: <= 1.5 cm (non-frozen garment-covered vertices only; head/hands/feet = 0.0 cm)
-    # - Garment layer: <= 8.0 cm (smooth cloth envelope accommodating TRELLIS vs SMPLer-X pose gap)
-    max_body_disp = (1.5 / 170.0) * body_height
-    max_garment_disp = (8.0 / 170.0) * body_height
+    # Non-destructive 3-phase strategy:
+    # - Uncovered anatomy (head/neck, hands, feet): STRICTLY FROZEN (0.0 cm displacement).
+    # - Garment layer: smooth gentle outward inflation (<= 3.5 cm, diffused) to preserve
+    #   TRELLIS's crisp outer silhouette and avoid jagged ribbons or spikes.
+    # - Hidden garment-covered inner-body vertices (~freeze_mask): smoothly tucked inside
+    #   the opaque garment via differential Laplacian regularization until penetration < 1.0%.
+    max_garment_disp = (3.5 / 170.0) * body_height
 
     # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
@@ -638,9 +640,8 @@ def solve_sdf_penetration(
         return pen, sd, nn_n, in_b
 
     def _apply_garment_regularization(
-        dg: Any, g_cur: Any, lap_weight: float = 0.12, edge_weight: float = 0.03
+        dg: Any, g_cur: Any, lap_weight: float = 0.20, edge_weight: float = 0.05
     ) -> Any:
-        # Mild edge-length spring + single-pass Laplacian diffusion + hard 8.0 cm clamp
         if edge_weight > 0.0:
             edge_vec = g_cur[e1] - g_cur[e0]
             cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
@@ -661,10 +662,9 @@ def solve_sdf_penetration(
     iters_run = 0
     stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Smooth Garment-First Outward Inflation along blended body-normal + radial direction
-    phase_a_iters = min(max_iters, 120)
+    # Phase A: Smooth, gentle Garment-First Outward Inflation (<= 3.5 cm, preserves cloth shape)
     k_neighbors = min(12, len(g0))
-    for _ in range(phase_a_iters):
+    for _ in range(45):
         g_cur = g0 + delta_g
         pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
         if pen_cur < stop_threshold:
@@ -690,7 +690,6 @@ def solve_sdf_penetration(
         push_vec = np.zeros_like(g0)
         w_sum = np.zeros(len(g0), dtype=np.float64)
         for j in range(k_neighbors):
-            # Blend SMPL-X outward normal with smooth radial outward direction
             blended_dir = 0.55 * viol_body_nrm + 0.45 * g_rad_dir[idx_k[:, j]]
             blended_dir /= np.maximum(np.linalg.norm(blended_dir, axis=1, keepdims=True), 1e-8)
             np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * blended_dir)
@@ -700,74 +699,62 @@ def solve_sdf_penetration(
         avg_push = np.zeros_like(g0)
         avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
         p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
-        outward_step = avg_push * np.minimum(1.0, (0.014 * body_height) / np.maximum(p_norms, 1e-12))
+        outward_step = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
 
         delta_g = _apply_garment_regularization(
-            delta_g + 0.75 * outward_step, g0 + delta_g, lap_weight=0.12, edge_weight=0.03
+            delta_g + 0.65 * outward_step, g0 + delta_g, lap_weight=0.20, edge_weight=0.05
         )
 
-    # Phase B: Secondary Bounded, Clamped Inward Body Adjustment (<= 1.5 cm, non-frozen only)
-    for _ in range(80):
+    # Phase B: Smooth Hidden-Body Tuck (STRICTLY non-frozen garment-covered vertices only;
+    # head, face, neck, hands, and feet remain 100% frozen at 0.0 displacement).
+    g_fixed = g0 + delta_g
+    g_mesh_fixed = trimesh.Trimesh(vertices=g_fixed, faces=garment_faces, process=False)
+    g_pts_fixed, g_nrms_fixed = _sample_oriented_garment_surface(
+        g_mesh_fixed, body_centroid=body_centroid
+    )
+    g_tree_fixed = cKDTree(g_pts_fixed)
+
+    for it in range(1, 181):
         v_cur = v0 + delta_v
-        g_cur = g0 + delta_g
-        pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
+            v_cur, g_pts_fixed, g_nrms_fixed, g_tree_fixed, proximity_band, eval_mask=active_body_mask
+        )
         if pen_cur < stop_threshold:
             break
         iters_run += 1
 
         viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        grad_pen = (2.5 * viol[:, None]) * body_nrm0
-        grad_lap = (0.18 * lambda_lap) * (lap_b @ delta_v)
+        is_viol = viol > 0.0
+        inward_dir = 0.70 * nn_nrm + 0.30 * body_nrm0
+        inward_dir /= np.maximum(np.linalg.norm(inward_dir, axis=1, keepdims=True), 1e-8)
+
+        lap_scale = lambda_lap * (0.20 if it > 90 else 1.0)
+        lap_mask = np.where(is_viol, 0.12 * lap_scale, lap_scale)[:, None]
+        grad_pen = (3.5 * viol[:, None]) * inward_dir
+        grad_lap = lap_mask * (lap_b @ delta_v)
+
         step = step_size * (grad_pen + grad_lap)
         step[freeze_mask] = 0.0
+        s_norms = np.linalg.norm(step, axis=1, keepdims=True)
+        step *= np.minimum(1.0, (0.015 * body_height) / np.maximum(s_norms, 1e-12))
         delta_v -= step
         delta_v[freeze_mask] = 0.0
 
-        # Hard anatomical clamp: <= 1.5 cm equivalent on every body vertex
-        d_norms = np.linalg.norm(delta_v, axis=1, keepdims=True)
-        delta_v *= np.minimum(1.0, max_body_disp / np.maximum(d_norms, 1e-12))
-
-    # Phase C: Smooth Residual Garment Envelope Polish (clamped <= 8.0 cm, light diffusion)
-    k_polish = min(14, len(g0))
-    for _ in range(100):
+    # Phase C: Exact residual clearance on remaining non-frozen hidden vertices (head/hands/feet still 0.0)
+    for _ in range(80):
         v_cur = v0 + delta_v
-        g_cur = g0 + delta_g
-        pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
+            v_cur, g_pts_fixed, g_nrms_fixed, g_tree_fixed, proximity_band, eval_mask=active_body_mask
+        )
         if pen_cur < stop_threshold:
             break
         iters_run += 1
 
-        viol_mask = in_band & (signed_d + eps > 0.0)
-        if not np.any(viol_mask):
-            break
-        viol_pts = v_cur[viol_mask]
-        viol_depth = signed_d[viol_mask] + eps
-        viol_body_nrm = body_nrm0[viol_mask]
-
-        g_vert_tree = cKDTree(g_cur)
-        d_k, idx_k = g_vert_tree.query(viol_pts, k=k_polish, workers=-1)
-        if k_polish == 1:
-            d_k = d_k[:, None]
-            idx_k = idx_k[:, None]
-
-        w_k = 1.0 / np.maximum(d_k, 1e-4)
-        w_k /= np.sum(w_k, axis=1, keepdims=True)
-        push_vec = np.zeros_like(g0)
-        w_sum = np.zeros(len(g0), dtype=np.float64)
-        for j in range(k_polish):
-            blended_dir = 0.55 * viol_body_nrm + 0.45 * g_rad_dir[idx_k[:, j]]
-            blended_dir /= np.maximum(np.linalg.norm(blended_dir, axis=1, keepdims=True), 1e-8)
-            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * blended_dir)
-            np.add.at(w_sum, idx_k[:, j], w_k[:, j])
-
-        active_g = w_sum > 0.0
-        avg_push = np.zeros_like(g0)
-        avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
-        p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
-        step_vec = avg_push * np.minimum(1.0, (0.015 * body_height) / np.maximum(p_norms, 1e-12))
-        delta_g = _apply_garment_regularization(
-            delta_g + 0.85 * step_vec, g0 + delta_g, lap_weight=0.06, edge_weight=0.01
-        )
+        viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
+        push = np.minimum(0.65 * viol, 0.015 * body_height)[:, None] * nn_nrm
+        push[freeze_mask] = 0.0
+        delta_v -= push
+        delta_v[freeze_mask] = 0.0
 
     v_opt = v0 + delta_v
     g_opt = g0 + delta_g
