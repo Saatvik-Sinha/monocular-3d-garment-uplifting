@@ -87,10 +87,10 @@
 * **Fix 3 (`src/stage2c_disentangle.py`)**: Derives structured 2D SAM 2 prompts (`build_sam2_prompts_from_inner_body`) from projected `inner_body.obj`, cleans `garment_mask.png` (`_clean_garment_mask`), and retains both front `+Z` and back `-Z` faces in `project_mask_to_garment_mesh` (with 2px boundary dilation).
 * **Fix 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Non-destructive 3-phase solver: strictly freezes uncovered SMPL-X anatomy (head/neck, hands, feet = `0.0 cm`), smoothly inflates `garment_layer.obj` (`<= 4.5 cm` with Laplacian + edge regularization), then smoothly tucks only hidden garment-covered inner-body vertices (`~freeze_mask`) with stronger Laplacian smoothing until penetration `< 1.0%`.
 
-### Checkpoint B (Fixes 5–7 + Polish)
-* **Fix 5 (UV Texture Preservation & Pure-NumPy Barycentric UV Rasterizer)**: Stage 2B exports textured `trellis_aligned.glb`; Stage 2C extracts `garment_layer.glb` (+ `.obj`/`.mtl`/`.png`) removing tiny disconnected islands (`< 2%` faces) and preserving 1024×1024 UV textures through in-place vertex updates; `src/evaluate.py :: render_mesh_orthographic` uses a pure-NumPy z-buffered barycentric UV + vertex-color rasterizer (zero OpenGL/pyrender) and evaluates Eq. 1 multi-view identity similarity on textured crops.
-* **Fix 6 (Fair Apples-to-Apples LHM Baseline)**: Stage 1 transfers LHM's 3DGS SH DC RGB colors (`_extract_3dgs_rgb_colors`) onto `baseline_mesh.glb`; Stage 3 lowers LHM's T-pose arms (`repose_tpose_arms_to_standing`, documenting upstream `inference.sh` single-frame motion-sequence limitation) for fair standing silhouette + RGB identity comparison.
-* **Fix 7 (6-Panel Showcase)**: `_compose_disentangled_triptych` + `_save_ablation_figure` render 6 panels: (1) Input RGB, (2) SAM 2 Garment Mask, (3) Baseline LHM Posed & RGB, (4) Before SDF Fix (Textured), (5) 3A Disentangled Layers (`Body | Cloth 0° | Cloth 180°` proving unseen back-view texture completion), (6) 3B Full Track B Composed (Textured, `< 1.0%` pen).
+### Checkpoint B (Fixes 5–7 + Final Visual Polish)
+* **Fix 5 (UV Texture Preservation, Midpoint Subdivision & Pure-NumPy Z-Buffered UV Rasterizer)**: Stage 2B exports textured `trellis_aligned.glb`; Stage 2C projects face centroids strictly onto the full foreground person's 2D bbox inside non-dilated `garment_mask.png` (bounded neck-to-hem to eliminate hair/shoe leaks), removes `<2%` face islands, applies 1 pass of UV-preserving midpoint subdivision (`_subdivide_textured_mesh`) to prevent flat-triangle chording, and preserves 1024×1024 UV textures through in-place vertex updates; `src/evaluate.py :: render_mesh_orthographic` uses a true per-pixel float32 Z-buffer + barycentric UV/vertex-color rasterizer.
+* **Fix 6 (Fair Apples-to-Apples LHM Baseline)**: Stage 1 parses 3DGS SH DC RGB (`_extract_3dgs_rgb_colors`) directly from binary/ASCII PLY, persists `baseline_mesh_colors.npy` + `baseline_mesh.glb`; Stage 3 lowers LHM T-pose arms (`repose_tpose_arms_to_standing`) and matches Panel 3 title dynamically to RGB availability.
+* **Fix 7 (6-Panel Showcase)**: `_compose_disentangled_triptych` + `_save_ablation_figure` (`gridspec` width ratios `[1, 1, 1, 1, 1.85, 1]`) render un-squished 1:1 panels: (1) Input RGB, (2) SAM 2 Garment Mask, (3) Baseline LHM Posed (& RGB), (4) Before SDF Fix (Textured), (5) 3A Disentangled Layers (`Body | Cloth 0° | Cloth 180°`), (6) 3B Full Track B Composed (Textured, `< 1.0%` pen).
 
 ---
 
@@ -124,7 +124,7 @@
 ### `src/stage1_baseline_lhm.py`
 * `SubprocessVRAMMonitor (L39-L88)`, `resolve_input_image (L91-L115)`, `build_isolated_env (L118-L133)`
 * `inspect_inference_mesh_script (L136-L151)`, `snapshot_mesh_files (L154-L166)`, `discover_exported_mesh (L169-L211)`
-* `_extract_3dgs_rgb_colors (L214-L252)`, `_pointcloud_to_mesh (L255-L335)`, `convert_to_baseline_obj (L338-L406)` (exports `.obj` + RGB `.glb`), `run_stage1_baseline (L409-L561)`, `main (L564-L582)`
+* `_extract_3dgs_rgb_colors (L214-L292)`, `_pointcloud_to_mesh (L295-L375)`, `convert_to_baseline_obj (L378-L455)` (exports `.obj`, `.glb`, `baseline_mesh_colors.npy`), `run_stage1_baseline (L458-L610)`, `main (L613-L631)`
 
 ### `src/stage2a_trellis.py`
 * `_run_trellis_worker (L39-L115)`, `convert_glb_to_obj (L118-L154)`, `run_stage2a_trellis (L157-L297)`, `main (L300-L340)`
@@ -136,17 +136,17 @@
 * `align_smplx_to_trellis (L308-L588)` (exports `inner_body.obj`, `trellis_aligned.obj`, textured `trellis_aligned.glb`), `run_stage2b_smplerx (L591-L842)`, `main (L845-L863)`
 
 ### `src/stage2c_disentangle.py`
-* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L292)`
-* `project_mask_to_garment_mesh (L295-L434)` (removes `<2%` face islands; exports textured `garment_layer.glb` + `.obj` + `garment_layer_raw.obj`)
-* `_build_uniform_laplacian (L437-L453)`, `_extract_unique_edges (L456-L464)`, `_sample_oriented_garment_surface (L467-L503)`
-* `_build_anatomy_freeze_mask (L506-L548)`, `compute_cloth_penetration_rate (L551-L577)`, `solve_sdf_penetration (L580-L825)`
-* `run_stage2c_disentangle (L828-L1024)`, `main (L1027-L1063)`
+* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L292)`, `_subdivide_textured_mesh (L295-L337)`
+* `project_mask_to_garment_mesh (L340-L495)` (full-person bbox + non-dilated face-centroid projection + `<2%` island removal + midpoint UV subdivision)
+* `_build_uniform_laplacian (L498-L514)`, `_extract_unique_edges (L517-L525)`, `_sample_oriented_garment_surface (L528-L564)`
+* `_build_anatomy_freeze_mask (L567-L609)`, `compute_cloth_penetration_rate (L612-L638)`, `solve_sdf_penetration (L641-L897)`
+* `run_stage2c_disentangle (L900-L1097)`, `main (L1100-L1136)`
 
 ### `src/evaluate.py`
 * `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `_extract_mesh_appearance (L131-L161)`, `repose_tpose_arms_to_standing (L164-L217)`
-* `render_mesh_orthographic (L220-L355)` (pure-NumPy z-buffered barycentric UV + vertex-color rasterizer)
+* `render_mesh_orthographic (L220-L355)` (pure-NumPy per-pixel float32 Z-buffer + barycentric UV/vertex-color rasterizer)
 * `compute_silhouette_iou (L378-L386)`, `compute_landmark_reprojection_error (L441-L448)`, `compute_multiview_identity_similarity (L474-L536)`
-* `evaluate_against_3d_gt (L539-L564)`, `_compose_disentangled_triptych (L574-L604)`, `_save_ablation_figure (L607-L642)`, `run_stage3_evaluation (L645-L951)`, `main (L954-L968)`
+* `evaluate_against_3d_gt (L539-L564)`, `_compose_disentangled_triptych (L574-L604)`, `_save_ablation_figure (L607-L654)`, `run_stage3_evaluation (L657-L972)`, `main (L975-L989)`
 
 ### `src/batch_evaluate.py`
 * `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`

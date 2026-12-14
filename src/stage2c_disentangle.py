@@ -292,17 +292,63 @@ def _run_sam2_worker(
     )
 
 
+def _subdivide_textured_mesh(mesh: Any) -> Any:
+    """Apply 1 pass of midpoint subdivision (1 -> 4 triangles) while preserving UVs & material."""
+    import numpy as np
+    import trimesh
+
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    vis = getattr(mesh, "visual", None)
+    uv = getattr(vis, "uv", None)
+    mat = getattr(vis, "material", None)
+    has_uv = uv is not None and len(uv) == len(verts)
+    uv_arr = np.asarray(uv, dtype=np.float64) if has_uv else None
+
+    # Deduplicate undirected edges for watertight midpoint vertices
+    edges = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    edges_sorted = np.sort(edges, axis=1)
+    uniq_edges, inv = np.unique(edges_sorted, axis=0, return_inverse=True)
+
+    n_orig = len(verts)
+    mid_verts = 0.5 * (verts[uniq_edges[:, 0]] + verts[uniq_edges[:, 1]])
+    new_verts = np.vstack([verts, mid_verts])
+
+    nf = len(faces)
+    m01 = n_orig + inv[0:nf]
+    m12 = n_orig + inv[nf : 2 * nf]
+    m20 = n_orig + inv[2 * nf : 3 * nf]
+
+    new_faces = np.vstack(
+        [
+            np.column_stack([faces[:, 0], m01, m20]),
+            np.column_stack([faces[:, 1], m12, m01]),
+            np.column_stack([faces[:, 2], m20, m12]),
+            np.column_stack([m01, m12, m20]),
+        ]
+    )
+
+    if has_uv and uv_arr is not None:
+        mid_uv = 0.5 * (uv_arr[uniq_edges[:, 0]] + uv_arr[uniq_edges[:, 1]])
+        new_uv = np.vstack([uv_arr, mid_uv])
+        new_vis = trimesh.visual.TextureVisuals(uv=new_uv, material=mat)
+        return trimesh.Trimesh(vertices=new_verts, faces=new_faces, visual=new_vis, process=False)
+
+    return trimesh.Trimesh(vertices=new_verts, faces=new_faces, process=False)
+
+
 def project_mask_to_garment_mesh(
     trellis_obj_path: Path,
     garment_mask_path: Path,
     output_garment_obj_path: Path,
     alignment_json_path: Optional[Path] = None,
+    input_image_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Project ``trellis_full.obj`` onto ``garment_mask.png`` and extract outer garment faces."""
+    """Project ``trellis_aligned`` onto full-person 2D bbox, filter face centroids strictly inside ``garment_mask.png``, clean islands, and subdivide."""
     import numpy as np
     import trimesh
     from PIL import Image
-    from scipy.ndimage import binary_dilation
+    from scipy.ndimage import binary_closing, binary_fill_holes
 
     if not trellis_obj_path.is_file():
         raise FileNotFoundError(f"TRELLIS mesh not found: {trellis_obj_path}")
@@ -328,20 +374,39 @@ def project_mask_to_garment_mesh(
     up_axis = int(np.argmax(extents))
     other_axes = [a for a in (0, 1, 2) if a != up_axis]
 
-    y_min, y_max = float(verts[:, up_axis].min()), float(verts[:, up_axis].max())
-    y_norm = (verts[:, up_axis] - y_min) / max(y_max - y_min, 1e-8)
-
+    # Align TRELLIS 2D projection strictly to the FULL FOREGROUND PERSON's 2D bbox
+    # (prevents bare lower legs/shoes and hair from leaking into the garment mask).
     mask_x0, mask_x1 = float(xs.min()), float(xs.max())
     mask_y0, mask_y1 = float(ys.min()), float(ys.max())
-    person_y0 = max(0.0, mask_y0 - 0.18 * (mask_y1 - mask_y0))
-    person_y1 = min(float(h - 1), mask_y1 + 0.12 * (mask_y1 - mask_y0))
-    person_x0 = max(0.0, mask_x0 - 0.05 * (mask_x1 - mask_x0))
-    person_x1 = min(float(w - 1), mask_x1 + 0.05 * (mask_x1 - mask_x0))
+    person_x0, person_x1 = mask_x0, mask_x1
+    person_y0, person_y1 = max(0.0, mask_y0 - 0.22 * (mask_y1 - mask_y0)), min(
+        float(h - 1), mask_y1 + 0.20 * (mask_y1 - mask_y0)
+    )
+    if input_image_path is not None and input_image_path.is_file():
+        rgb = np.array(load_rgb_image_safe(input_image_path, max_side=1280).resize((w, h)))
+        border = np.vstack([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]]).astype(np.float32)
+        bg_med = np.median(border, axis=0)
+        dist = np.linalg.norm(rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
+        fg = binary_fill_holes(binary_closing((dist > 25.0) | mask_img, iterations=2))
+        f_ys, f_xs = np.where(fg)
+        if len(f_xs) > 0:
+            person_x0, person_x1 = float(f_xs.min()), float(f_xs.max())
+            person_y0, person_y1 = float(f_ys.min()), float(f_ys.max())
 
-    yn = 1.0 - y_norm
-    py_cand = np.clip(np.round(person_y0 + yn * (person_y1 - person_y0)).astype(int), 0, h - 1)
+    fg_h = max(person_y1 - person_y0, 1.0)
+    fg_w = max(person_x1 - person_x0, 1.0)
+    # Exact vertical bounds of SAM 2 garment mask within full-person bbox (cuts off hair & shoes)
+    mask_top_rel = max(0.16, (mask_y0 - person_y0) / fg_h)
+    mask_bot_rel = min(0.94, (mask_y1 - person_y0) / fg_h)
 
-    # Prefer the verified front-facing right vector from Stage 2B alignment if available
+    y_min, y_max = float(verts[:, up_axis].min()), float(verts[:, up_axis].max())
+    y_span = max(y_max - y_min, 1e-8)
+
+    # Project FACE CENTROIDS (not single corner vertices) into the non-dilated garment_mask.png
+    face_centroids = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
+    fc_yn = 1.0 - (face_centroids[:, up_axis] - y_min) / y_span
+    fc_py = np.clip(np.round(person_y0 + fc_yn * fg_h).astype(int), 0, h - 1)
+
     candidate_u_norms: List[Any] = []
     if alignment_json_path is not None and alignment_json_path.is_file():
         align_data = json.loads(alignment_json_path.read_text(encoding="utf-8"))
@@ -353,53 +418,42 @@ def project_mask_to_garment_mesh(
             rn = float(np.linalg.norm(r_vec))
             if rn > 1e-6:
                 r_vec /= rn
-                u_proj = verts @ r_vec
-                u_n = (u_proj - u_proj.min()) / max(float(u_proj.max() - u_proj.min()), 1e-8)
-                candidate_u_norms.append(u_n)
-                candidate_u_norms.append(1.0 - u_n)
+                u_v = verts @ r_vec
+                u_min, u_max = float(u_v.min()), float(u_v.max())
+                fc_u = ((face_centroids @ r_vec) - u_min) / max(u_max - u_min, 1e-8)
+                candidate_u_norms.append(fc_u)
+                candidate_u_norms.append(1.0 - fc_u)
 
     if not candidate_u_norms:
         for horiz_axis in other_axes:
             x_min, x_max = float(verts[:, horiz_axis].min()), float(verts[:, horiz_axis].max())
-            x_n = (verts[:, horiz_axis] - x_min) / max(x_max - x_min, 1e-8)
-            candidate_u_norms.append(x_n)
-            candidate_u_norms.append(1.0 - x_n)
+            fc_u = (face_centroids[:, horiz_axis] - x_min) / max(x_max - x_min, 1e-8)
+            candidate_u_norms.append(fc_u)
+            candidate_u_norms.append(1.0 - fc_u)
 
-    # Lightly dilate garment mask by 2px so front torso/shoulder boundary faces are never dropped
-    mask_hit_img = binary_dilation(mask_img, iterations=2)
-    best_vert_mask = None
+    best_face_hits = None
     best_score = -1.0
-    best_px = None
-    for xn in candidate_u_norms:
-        px_cand = np.clip(np.round(person_x0 + xn * (person_x1 - person_x0)).astype(int), 0, w - 1)
-        hits = mask_hit_img[py_cand, px_cand]
+    for fc_xn in candidate_u_norms:
+        fc_px = np.clip(np.round(person_x0 + fc_xn * fg_w).astype(int), 0, w - 1)
+        # Strict non-dilated garment mask + vertical neck-to-hem bounds (both front +Z and back -Z)
+        hits = mask_img[fc_py, fc_px] & (fc_yn >= mask_top_rel) & (fc_yn <= mask_bot_rel)
         proj_canvas = np.zeros((h, w), dtype=bool)
-        proj_canvas[py_cand, px_cand] = True
+        proj_canvas[fc_py[hits], fc_px[hits]] = True
         inter = float(np.sum(proj_canvas & mask_img))
         union = float(np.sum(proj_canvas | mask_img))
-        score = inter / max(union, 1.0) + 0.25 * float(hits.mean())
+        score = inter / max(union, 1.0) + 0.20 * float(hits.mean())
         if score > best_score:
             best_score = score
-            best_vert_mask = hits
-            best_px = px_cand
+            best_face_hits = hits
 
-    assert best_vert_mask is not None and best_px is not None
-    # Exclude head/neck (top 14%) and feet (bottom 8%); keep BOTH front (+Z) and back (-Z) faces
-    best_vert_mask = best_vert_mask & (yn >= 0.14) & (yn <= 0.92)
-
-    if best_vert_mask.mean() < 0.08:
-        dilated = binary_dilation(mask_img, iterations=5)
-        best_vert_mask = dilated[py_cand, best_px] & (yn >= 0.14) & (yn <= 0.92)
-
-    face_hits = best_vert_mask[faces].sum(axis=1) >= 2
+    assert best_face_hits is not None
+    face_hits = best_face_hits
     if int(face_hits.sum()) < 50:
-        band = (yn >= 0.16) & (yn <= 0.86)
-        face_hits = band[faces].sum(axis=1) >= 2
+        face_hits = (fc_yn >= mask_top_rel) & (fc_yn <= mask_bot_rel)
 
     garment_mesh = mesh.submesh([np.where(face_hits)[0]], append=True)
 
-    # Polish 1: Remove disconnected tiny face islands (< 2% of total garment faces)
-    # to eliminate stray floating triangles below the skirt hem or cuffs.
+    # Remove disconnected tiny face islands (< 2% of total garment faces)
     removed_islands = 0
     try:
         components = garment_mesh.split(only_watertight=False)
@@ -412,6 +466,11 @@ def project_mask_to_garment_mesh(
                 garment_mesh = trimesh.util.concatenate(kept) if len(kept) > 1 else kept[0]
     except Exception:  # noqa: BLE001
         pass
+
+    # Polish 1: 1 pass of UV-preserving midpoint subdivision (1 -> 4 triangles) when coarse
+    # so flat garment triangles don't chord across curved waist/chest geometry.
+    if len(garment_mesh.faces) < 12000:
+        garment_mesh = _subdivide_textured_mesh(garment_mesh)
 
     ensure_dir(output_garment_obj_path.parent)
     garment_mesh.export(str(output_garment_obj_path))
@@ -426,6 +485,8 @@ def project_mask_to_garment_mesh(
         "output_garment_glb": str(garment_glb_path.resolve()),
         "has_uv_texture": bool(has_uv),
         "removed_small_islands": int(removed_islands),
+        "mask_top_rel": round(float(mask_top_rel), 4),
+        "mask_bot_rel": round(float(mask_bot_rel), 4),
         "total_trellis_faces": int(len(faces)),
         "garment_faces": int(len(garment_mesh.faces)),
         "garment_vertices": int(len(garment_mesh.vertices)),
@@ -629,11 +690,11 @@ def solve_sdf_penetration(
     eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
     # Non-destructive 3-phase strategy:
     # - Uncovered anatomy (head/neck, hands, feet): STRICTLY FROZEN (0.0 cm displacement).
-    # - Garment layer: smooth outward inflation (<= 4.5 cm, diffused) so isolated inner
-    #   body requires minimal deformation and looks anatomically natural when rendered naked.
+    # - Garment layer: smooth outward inflation (<= 5.5 cm, diffused) on subdivided cloth
+    #   so isolated inner body needs less tucking and looks anatomically smooth.
     # - Hidden garment-covered inner-body vertices (~freeze_mask): smoothly tucked inside
     #   the opaque garment via strong Laplacian regularization until penetration < 1.0%.
-    max_garment_disp = (4.5 / 170.0) * body_height
+    max_garment_disp = (5.5 / 170.0) * body_height
 
     # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
@@ -690,9 +751,9 @@ def solve_sdf_penetration(
     iters_run = 0
     stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Smooth Garment-First Outward Inflation (<= 4.5 cm, preserves cloth shape)
-    k_neighbors = min(12, len(g0))
-    for _ in range(60):
+    # Phase A: Smooth Garment-First Outward Inflation (<= 5.5 cm, preserves cloth shape)
+    k_neighbors = min(14, len(g0))
+    for _ in range(75):
         g_cur = g0 + delta_g
         pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
         if pen_cur < stop_threshold:
@@ -756,8 +817,8 @@ def solve_sdf_penetration(
         inward_dir = 0.70 * nn_nrm + 0.30 * body_nrm0
         inward_dir /= np.maximum(np.linalg.norm(inward_dir, axis=1, keepdims=True), 1e-8)
 
-        lap_scale = (1.5 * lambda_lap) * (0.35 if it > 100 else 1.0)
-        lap_mask = np.where(is_viol, 0.25 * lap_scale, lap_scale)[:, None]
+        lap_scale = (2.2 * lambda_lap) * (0.45 if it > 100 else 1.0)
+        lap_mask = np.where(is_viol, 0.35 * lap_scale, lap_scale)[:, None]
         grad_pen = (3.5 * viol[:, None]) * inward_dir
         grad_lap = lap_mask * (lap_b @ delta_v)
 
@@ -766,6 +827,13 @@ def solve_sdf_penetration(
         s_norms = np.linalg.norm(step, axis=1, keepdims=True)
         step *= np.minimum(1.0, (0.015 * body_height) / np.maximum(s_norms, 1e-12))
         delta_v -= step
+        delta_v[freeze_mask] = 0.0
+
+    # Smooth hidden body displacement field so isolated inner body has no vertical creases
+    for _ in range(8):
+        lap_smooth = 0.25 * (lap_b @ delta_v)
+        lap_smooth[freeze_mask] = 0.0
+        delta_v -= lap_smooth
         delta_v[freeze_mask] = 0.0
 
     # Phase C: Exact residual clearance on remaining non-frozen hidden vertices (head/hands/feet still 0.0)
@@ -779,9 +847,13 @@ def solve_sdf_penetration(
         iters_run += 1
 
         viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        push = np.minimum(0.65 * viol, 0.015 * body_height)[:, None] * nn_nrm
+        push = np.minimum(0.60 * viol, 0.012 * body_height)[:, None] * nn_nrm
         push[freeze_mask] = 0.0
         delta_v -= push
+        # Mild post-push smoothing on non-violating neighbors keeps thighs/hips crease-free
+        lap_post = 0.08 * (lap_b @ delta_v)
+        lap_post[freeze_mask | (viol > 0.0)] = 0.0
+        delta_v -= lap_post
         delta_v[freeze_mask] = 0.0
 
     v_opt = v0 + delta_v
@@ -954,6 +1026,7 @@ def run_stage2c_disentangle(
         garment_mask_path=output_mask,
         output_garment_obj_path=output_garment_obj,
         alignment_json_path=alignment_json if alignment_json.is_file() else None,
+        input_image_path=resolved_input,
     )
     print(
         f"[Stage 2C] Extracted garment_layer.obj: "

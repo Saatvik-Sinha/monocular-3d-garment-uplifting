@@ -212,41 +212,81 @@ def discover_exported_mesh(
 
 
 def _extract_3dgs_rgb_colors(ply_path: Path) -> Optional[Tuple[Any, Any]]:
-    """Extract (xyz, rgb_uint8) from a 3D Gaussian Splatting binary/ASCII PLY file.
+    """Directly parse (xyz, rgb_uint8) from a 3DGS binary_little_endian or ASCII PLY.
 
-    Converts 0th-order spherical harmonics (f_dc_0, f_dc_1, f_dc_2) to linear RGB
-    using standard 3DGS formula: rgb = clip(0.5 + C0 * f_dc, 0, 1).
+    Reads the PLY header and extracts 0th-order spherical harmonics (f_dc_0..2)
+    or (red, green, blue) directly with NumPy—immune to trimesh metadata stripping.
     """
     import numpy as np
-    import trimesh
+
+    ply_type_map = {
+        "char": "i1", "int8": "i1",
+        "uchar": "u1", "uint8": "u1",
+        "short": "i2", "int16": "i2",
+        "ushort": "u2", "uint16": "u2",
+        "int": "i4", "int32": "i4",
+        "uint": "u4", "uint32": "u4",
+        "float": "f4", "float32": "f4",
+        "double": "f8", "float64": "f8",
+    }
 
     try:
+        fmt = None
+        num_verts = 0
+        in_vertex = False
+        props: List[Tuple[str, str]] = []
         with ply_path.open("rb") as fh:
-            elements = trimesh.exchange.ply._parse_header(fh)
-            if "vertex" not in elements:
+            while True:
+                raw_line = fh.readline()
+                if not raw_line:
+                    return None
+                line = raw_line.decode("ascii", errors="ignore").strip()
+                if line.startswith("format "):
+                    fmt = line.split()[1]
+                elif line.startswith("element "):
+                    parts = line.split()
+                    in_vertex = len(parts) >= 3 and parts[1] == "vertex"
+                    if in_vertex:
+                        num_verts = int(parts[2])
+                elif line.startswith("property ") and in_vertex:
+                    parts = line.split()
+                    if len(parts) == 3 and parts[1] in ply_type_map:
+                        props.append((parts[2], ply_type_map[parts[1]]))
+                elif line == "end_header":
+                    break
+
+            if num_verts <= 0 or not props:
                 return None
-            # Reload raw vertex structured array via trimesh's PLY reader
-        loaded = trimesh.load(str(ply_path), process=False)
-        pts = np.asarray(loaded.vertices, dtype=np.float64)
-        if len(pts) == 0:
+
+            if fmt == "binary_little_endian":
+                dt = np.dtype([(name, "<" + code) for name, code in props])
+                vdata = np.frombuffer(fh.read(num_verts * dt.itemsize), dtype=dt, count=num_verts)
+            elif fmt == "ascii":
+                arr = np.loadtxt(fh, max_rows=num_verts)
+                if arr.ndim == 1:
+                    arr = arr[None, :]
+                dt = np.dtype([(name, "f8") for name, _ in props])
+                vdata = np.zeros(len(arr), dtype=dt)
+                for idx, (name, _) in enumerate(props):
+                    vdata[name] = arr[:, idx]
+            else:
+                return None
+
+        names = set(vdata.dtype.names or ())
+        if not {"x", "y", "z"}.issubset(names):
             return None
+        pts = np.column_stack([vdata["x"], vdata["y"], vdata["z"]]).astype(np.float64)
 
-        # Check trimesh metadata for raw PLY vertex properties (f_dc_0..2 or red/green/blue)
-        raw_ply = getattr(loaded, "metadata", {}).get("_ply_raw", {})
-        vdata = raw_ply.get("vertex", {}).get("data", None)
-        if vdata is not None and hasattr(vdata, "dtype") and vdata.dtype.names:
-            names = set(vdata.dtype.names)
-            if {"f_dc_0", "f_dc_1", "f_dc_2"}.issubset(names):
-                c0 = 0.28209479177387814
-                dc = np.column_stack([vdata["f_dc_0"], vdata["f_dc_1"], vdata["f_dc_2"]]).astype(np.float64)
-                rgb = np.clip(0.5 + c0 * dc, 0.0, 1.0)
-                return pts, (rgb * 255.0).astype(np.uint8)
-            if {"red", "green", "blue"}.issubset(names):
-                rgb = np.column_stack([vdata["red"], vdata["green"], vdata["blue"]]).astype(np.uint8)
-                return pts, rgb
-
-        if hasattr(loaded, "colors") and loaded.colors is not None and len(loaded.colors) == len(pts):
-            return pts, np.asarray(loaded.colors[:, :3], dtype=np.uint8)
+        if {"f_dc_0", "f_dc_1", "f_dc_2"}.issubset(names):
+            c0 = 0.28209479177387814
+            dc = np.column_stack([vdata["f_dc_0"], vdata["f_dc_1"], vdata["f_dc_2"]]).astype(np.float64)
+            rgb = np.clip(0.5 + c0 * dc, 0.0, 1.0)
+            return pts, (rgb * 255.0).astype(np.uint8)
+        if {"red", "green", "blue"}.issubset(names):
+            rgb = np.column_stack([vdata["red"], vdata["green"], vdata["blue"]]).astype(np.float64)
+            if rgb.max() <= 1.0:
+                rgb *= 255.0
+            return pts, np.clip(rgb, 0.0, 255.0).astype(np.uint8)
     except Exception:  # noqa: BLE001
         return None
     return None
@@ -389,6 +429,15 @@ def convert_to_baseline_obj(
     mesh.export(str(target_obj_path))
     glb_path = target_obj_path.with_suffix(".glb")
     mesh.export(str(glb_path))
+    # Persist vertex RGB colors cleanly as .npy so evaluate.py always gets exact 3DGS colors
+    vc = getattr(getattr(mesh, "visual", None), "vertex_colors", None)
+    colors_npy = target_obj_path.parent / "baseline_mesh_colors.npy"
+    if vc is not None and len(vc) == len(mesh.vertices):
+        import numpy as np
+
+        np.save(str(colors_npy), np.asarray(vc[:, :3], dtype=np.uint8))
+    elif colors_npy.is_file():
+        colors_npy.unlink()
     extents = [round(float(v), 4) for v in mesh.extents]
 
     return {

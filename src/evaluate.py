@@ -576,31 +576,31 @@ def _compose_disentangled_triptych(
     garment_front_rgb: Any,
     garment_back_rgb: Any,
 ) -> Any:
-    """Compose Panel 5 (3A. Disentangled Layers): Inner Body | Garment Front (0°) | Garment Back (180°)."""
+    """Compose Panel 5 (3A. Disentangled Layers) at true 1:1 aspect ratio (zero horizontal squishing)."""
     import numpy as np
     from PIL import Image, ImageDraw
 
-    h = inner_body_rgb.shape[0]
-    sub_w = max(1, inner_body_rgb.shape[1] // 3)
-    def _crop_center(img_arr: Any) -> Any:
-        im = Image.fromarray(img_arr)
-        cw = int(im.width * 0.62)
-        x0 = (im.width - cw) // 2
-        return im.crop((x0, 0, x0 + cw, im.height)).resize((sub_w, h), Image.LANCZOS)
+    h, w = inner_body_rgb.shape[:2]
+    crop_w = max(1, int(round(w * 0.58)))
+    x0 = (w - crop_w) // 2
 
-    c1 = _crop_center(inner_body_rgb)
-    c2 = _crop_center(garment_front_rgb)
-    c3 = _crop_center(garment_back_rgb)
-    canvas = Image.new("RGB", (sub_w * 3, h), (245, 245, 245))
+    def _crop_native(img_arr: Any) -> Any:
+        return Image.fromarray(img_arr).crop((x0, 0, x0 + crop_w, h))
+
+    c1 = _crop_native(inner_body_rgb)
+    c2 = _crop_native(garment_front_rgb)
+    c3 = _crop_native(garment_back_rgb)
+
+    canvas = Image.new("RGB", (crop_w * 3, h), (245, 245, 245))
     canvas.paste(c1, (0, 0))
-    canvas.paste(c2, (sub_w, 0))
-    canvas.paste(c3, (sub_w * 2, 0))
+    canvas.paste(c2, (crop_w, 0))
+    canvas.paste(c3, (crop_w * 2, 0))
     draw = ImageDraw.Draw(canvas)
-    draw.line([(sub_w, 0), (sub_w, h)], fill=(210, 210, 210), width=1)
-    draw.line([(sub_w * 2, 0), (sub_w * 2, h)], fill=(210, 210, 210), width=1)
-    draw.text((4, h - 16), "Body", fill=(60, 60, 60))
-    draw.text((sub_w + 4, h - 16), "Cloth 0°", fill=(60, 60, 60))
-    draw.text((sub_w * 2 + 4, h - 16), "Cloth 180°", fill=(60, 60, 60))
+    draw.line([(crop_w, 0), (crop_w, h)], fill=(210, 210, 210), width=2)
+    draw.line([(crop_w * 2, 0), (crop_w * 2, h)], fill=(210, 210, 210), width=2)
+    draw.text((8, h - 18), "Body", fill=(50, 50, 50))
+    draw.text((crop_w + 8, h - 18), "Cloth 0 deg", fill=(50, 50, 50))
+    draw.text((crop_w * 2 + 8, h - 18), "Cloth 180 deg", fill=(50, 50, 50))
     return np.array(canvas, dtype=np.uint8)
 
 
@@ -614,19 +614,31 @@ def _save_ablation_figure(
     render_after: Any,
     pen_before: float,
     pen_after: float,
+    baseline_has_rgb: bool = False,
 ) -> Path:
-    """Save a 6-panel publication-quality Track B comparison grid to ``report/ablation_renders.png``."""
+    """Save a 6-panel publication-quality Track B comparison grid with 1:1 Panel 5 aspect ratio."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     ensure_dir(out_path.parent)
-    fig, axes = plt.subplots(1, 6, figsize=(22, 4.4), dpi=150)
+    fig, axes = plt.subplots(
+        1,
+        6,
+        figsize=(23.5, 4.4),
+        dpi=150,
+        gridspec_kw={"width_ratios": [1.0, 1.0, 1.0, 1.0, 1.85, 1.0]},
+    )
+    lhm_title = (
+        "1. Baseline\n(LHM-MINI Posed & RGB)"
+        if baseline_has_rgb
+        else "1. Baseline\n(LHM-MINI Posed)"
+    )
     panels = [
         ("Input RGB", input_rgb, None),
         ("SAM 2 Garment Mask", garment_mask, "gray"),
-        ("1. Baseline\n(LHM-MINI Posed & RGB)", render_baseline, None),
+        (lhm_title, render_baseline, None),
         (f"2. Before SDF Fix\n(Pen: {pen_before:.2f}%)", render_before, None),
         ("3A. Disentangled Layers\n(Body | Cloth 0° & 180°)", render_disentangled, None),
         (f"3B. Full Track B\n(Textured, Pen: {pen_after:.2f}%)", render_after, None),
@@ -686,7 +698,15 @@ def run_stage3_evaluation(
         input_rgb, fg_mask = extract_foreground_mask(resolved_input, garment_mask_path)
         garment_mask_vis = np.array(Image.open(str(garment_mask_path)).convert("L"))
 
-        m_baseline = repose_tpose_arms_to_standing(_load_trimesh(baseline_src))
+        m_baseline_raw = _load_trimesh(baseline_src)
+        colors_npy = baseline_obj.parent / "baseline_mesh_colors.npy"
+        if colors_npy.is_file():
+            rgb_cols = np.load(str(colors_npy))
+            if len(rgb_cols) == len(m_baseline_raw.vertices):
+                rgba = np.hstack([rgb_cols[:, :3], np.full((len(rgb_cols), 1), 255, dtype=np.uint8)])
+                m_baseline_raw.visual.vertex_colors = rgba
+        baseline_has_rgb = _extract_mesh_appearance(m_baseline_raw)[0] in ("uv", "vertex_color")
+        m_baseline = repose_tpose_arms_to_standing(m_baseline_raw)
         m_trellis = _load_trimesh(trellis_obj)
         m_inner_before = _load_trimesh(inner_before_obj)
         m_garment = _load_trimesh(garment_src)
@@ -855,6 +875,7 @@ def run_stage3_evaluation(
             render_after=r_v3,
             pen_before=pen_before,
             pen_after=pen_after,
+            baseline_has_rgb=baseline_has_rgb,
         )
 
     # Update report/results_summary.md with Stage 3 log + all 3 ablation rows
