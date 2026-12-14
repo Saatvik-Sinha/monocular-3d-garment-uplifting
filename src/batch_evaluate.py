@@ -81,11 +81,15 @@ def _archive_subject_outputs(
     meshes_dir = ensure_dir(subject_dir / "meshes")
     artifacts = [
         Path(cfg["stage1_lhm"]["output_mesh"]),
+        Path(cfg["stage1_lhm"]["output_mesh"]).with_suffix(".glb"),
         Path(cfg["stage2a_trellis"]["output_obj"]),
+        Path(cfg["stage2a_trellis"]["output_glb"]),
         Path(cfg["stage2b_smplerx"]["output_inner_body"]),
+        Path(cfg["stage2b_smplerx"]["output_inner_body"]).parent / "trellis_aligned.glb",
         Path(cfg["stage2b_smplerx"]["alignment_transform"]),
         Path(cfg["stage2c_disentangle"]["output_mask"]),
         Path(cfg["stage2c_disentangle"]["output_garment_obj"]),
+        Path(cfg["stage2c_disentangle"]["output_garment_obj"]).with_suffix(".glb"),
         Path(cfg["stage2c_disentangle"]["output_inner_body_opt"]),
     ]
     for src in artifacts:

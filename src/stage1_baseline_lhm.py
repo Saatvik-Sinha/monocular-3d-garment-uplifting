@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.utils_io import (
     DEFAULT_CONFIG_PATH,
@@ -211,8 +211,53 @@ def discover_exported_mesh(
     return candidates[0]
 
 
-def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
-    """Reconstruct a triangle surface mesh from a 3DGS point cloud (N, 3)."""
+def _extract_3dgs_rgb_colors(ply_path: Path) -> Optional[Tuple[Any, Any]]:
+    """Extract (xyz, rgb_uint8) from a 3D Gaussian Splatting binary/ASCII PLY file.
+
+    Converts 0th-order spherical harmonics (f_dc_0, f_dc_1, f_dc_2) to linear RGB
+    using standard 3DGS formula: rgb = clip(0.5 + C0 * f_dc, 0, 1).
+    """
+    import numpy as np
+    import trimesh
+
+    try:
+        with ply_path.open("rb") as fh:
+            elements = trimesh.exchange.ply._parse_header(fh)
+            if "vertex" not in elements:
+                return None
+            # Reload raw vertex structured array via trimesh's PLY reader
+        loaded = trimesh.load(str(ply_path), process=False)
+        pts = np.asarray(loaded.vertices, dtype=np.float64)
+        if len(pts) == 0:
+            return None
+
+        # Check trimesh metadata for raw PLY vertex properties (f_dc_0..2 or red/green/blue)
+        raw_ply = getattr(loaded, "metadata", {}).get("_ply_raw", {})
+        vdata = raw_ply.get("vertex", {}).get("data", None)
+        if vdata is not None and hasattr(vdata, "dtype") and vdata.dtype.names:
+            names = set(vdata.dtype.names)
+            if {"f_dc_0", "f_dc_1", "f_dc_2"}.issubset(names):
+                c0 = 0.28209479177387814
+                dc = np.column_stack([vdata["f_dc_0"], vdata["f_dc_1"], vdata["f_dc_2"]]).astype(np.float64)
+                rgb = np.clip(0.5 + c0 * dc, 0.0, 1.0)
+                return pts, (rgb * 255.0).astype(np.uint8)
+            if {"red", "green", "blue"}.issubset(names):
+                rgb = np.column_stack([vdata["red"], vdata["green"], vdata["blue"]]).astype(np.uint8)
+                return pts, rgb
+
+        if hasattr(loaded, "colors") and loaded.colors is not None and len(loaded.colors) == len(pts):
+            return pts, np.asarray(loaded.colors[:, :3], dtype=np.uint8)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _pointcloud_to_mesh(
+    points: Any,
+    grid_res: int = 96,
+    point_colors: Optional[Any] = None,
+) -> Any:
+    """Reconstruct a triangle surface mesh from a 3DGS point cloud (N, 3) with optional RGB colors."""
     import numpy as np
     import trimesh
     from scipy.spatial import cKDTree
@@ -220,6 +265,7 @@ def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
     pts = np.asarray(points, dtype=np.float64)
     finite_mask = np.isfinite(pts).all(axis=1)
     pts = pts[finite_mask]
+    cols = np.asarray(point_colors, dtype=np.uint8)[finite_mask] if point_colors is not None else None
     if len(pts) < 4:
         raise ValueError(f"Point cloud has too few finite points ({len(pts)}) for meshing.")
 
@@ -227,9 +273,11 @@ def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
     center = np.median(pts, axis=0)
     dists_center = np.linalg.norm(pts - center, axis=1)
     cutoff = np.percentile(dists_center, 99.5)
-    inliers = pts[dists_center <= max(cutoff, 1e-4)]
-    if len(inliers) >= 100:
-        pts = inliers
+    inlier_mask = dists_center <= max(cutoff, 1e-4)
+    if int(inlier_mask.sum()) >= 100:
+        pts = pts[inlier_mask]
+        if cols is not None:
+            cols = cols[inlier_mask]
 
     tree = cKDTree(pts)
     nn_dists, _ = tree.query(pts, k=min(8, len(pts)))
@@ -265,7 +313,7 @@ def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
         iso = max(1.35 * step, 1.6 * median_nn)
         verts_idx, faces, _, _ = marching_cubes(udf_grid, level=iso)
         verts_world = origin + verts_idx * step
-        return trimesh.Trimesh(vertices=verts_world, faces=faces, process=True)
+        mesh = trimesh.Trimesh(vertices=verts_world, faces=faces, process=True)
     except ImportError:
         # Pure-trimesh fallback if scikit-image is unavailable
         pitch = max(step, 1.5 * median_nn)
@@ -277,14 +325,21 @@ def _pointcloud_to_mesh(points: Any, grid_res: int = 96) -> Any:
             encoding=grid,
             transform=trimesh.transformations.scale_and_translate(scale=pitch, translate=origin),
         )
-        return vg.as_boxes()
+        mesh = vg.as_boxes()
+
+    # Transfer nearest-neighbor 3DGS RGB colors to reconstructed mesh vertices
+    if cols is not None and len(cols) == len(pts) and len(mesh.vertices) > 0:
+        _, nn_idx = tree.query(np.asarray(mesh.vertices, dtype=np.float64), workers=-1)
+        rgba = np.hstack([cols[nn_idx], np.full((len(mesh.vertices), 1), 255, dtype=np.uint8)])
+        mesh.visual.vertex_colors = rgba
+    return mesh
 
 
 def convert_to_baseline_obj(
     source_mesh_path: Path,
     target_obj_path: Path,
 ) -> Dict[str, Any]:
-    """Load discovered LHM mesh or 3DGS PLY via trimesh and export baseline_mesh.obj."""
+    """Load discovered LHM mesh or 3DGS PLY via trimesh and export baseline_mesh.obj (+ .glb with RGB)."""
     import trimesh  # Lazy import so local CPU-only py_compile needs no heavy deps
 
     ensure_dir(target_obj_path.parent)
@@ -293,6 +348,7 @@ def convert_to_baseline_obj(
     source_type = "triangle_mesh"
     raw_pointcloud_points: Optional[int] = None
     preserved_ply: Optional[str] = None
+    has_vertex_colors = False
 
     if isinstance(loaded, trimesh.Scene):
         geoms = list(loaded.geometry.values())
@@ -310,17 +366,20 @@ def convert_to_baseline_obj(
 
     if not has_faces:
         # LHM inference_mesh.sh exports a 3D Gaussian Splatting .ply point cloud;
-        # preserve raw .ply and reconstruct a triangle mesh for baseline_mesh.obj.
+        # preserve raw .ply, extract SH DC RGB colors, and reconstruct a colored triangle mesh.
         source_type = "3dgs_pointcloud_reconstructed"
         raw_pointcloud_points = int(len(mesh.vertices))
         ply_copy = target_obj_path.parent / "baseline_gaussians.ply"
         shutil.copy2(source_mesh_path, ply_copy)
         preserved_ply = str(ply_copy.resolve())
+        rgb_info = _extract_3dgs_rgb_colors(source_mesh_path)
+        point_colors = rgb_info[1] if rgb_info is not None else None
+        has_vertex_colors = point_colors is not None
         print(
-            f"[Stage 1] Discovered 3DGS point cloud ({raw_pointcloud_points:,} points). "
-            f"Saved raw PLY -> {ply_copy} and reconstructing triangle mesh..."
+            f"[Stage 1] Discovered 3DGS point cloud ({raw_pointcloud_points:,} points, "
+            f"rgb_colors={has_vertex_colors}). Saved raw PLY -> {ply_copy} and reconstructing mesh..."
         )
-        mesh = _pointcloud_to_mesh(mesh.vertices)
+        mesh = _pointcloud_to_mesh(mesh.vertices, point_colors=point_colors)
 
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         raise ValueError(
@@ -328,6 +387,8 @@ def convert_to_baseline_obj(
         )
 
     mesh.export(str(target_obj_path))
+    glb_path = target_obj_path.with_suffix(".glb")
+    mesh.export(str(glb_path))
     extents = [round(float(v), 4) for v in mesh.extents]
 
     return {
@@ -335,7 +396,9 @@ def convert_to_baseline_obj(
         "source_type": source_type,
         "preserved_gaussians_ply": preserved_ply,
         "raw_pointcloud_points": raw_pointcloud_points,
+        "has_vertex_colors": bool(has_vertex_colors),
         "output_mesh": str(target_obj_path.resolve()),
+        "output_glb": str(glb_path.resolve()),
         "num_vertices": int(len(mesh.vertices)),
         "num_faces": int(len(mesh.faces)),
         "is_watertight": bool(mesh.is_watertight),

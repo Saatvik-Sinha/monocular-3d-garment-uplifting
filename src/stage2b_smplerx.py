@@ -536,6 +536,24 @@ def align_smplx_to_trellis(
     )
     trellis_canon_mesh.export(str(trellis_aligned_path))
 
+    # Also export textured trellis_aligned.glb preserving TRELLIS's 1024x1024 UV atlas
+    trellis_aligned_glb: Optional[Path] = None
+    source_glb = trellis_obj_path.with_suffix(".glb")
+    if source_glb.is_file():
+        try:
+            glb_loaded = trimesh.load(str(source_glb), force="mesh")
+            if isinstance(glb_loaded, trimesh.Scene):
+                glb_loaded = trimesh.util.concatenate(list(glb_loaded.geometry.values()))
+            tf4 = np.eye(4, dtype=np.float64)
+            tf4[:3, :3] = r_canon
+            glb_loaded.apply_transform(tf4)
+            trellis_aligned_glb = target_inner_body_path.parent / "trellis_aligned.glb"
+            glb_loaded.export(str(trellis_aligned_glb))
+            print(f"[Stage 2B] Exported textured canonical TRELLIS -> {trellis_aligned_glb}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Stage 2B] WARNING: Could not export textured trellis_aligned.glb: {exc}")
+            trellis_aligned_glb = None
+
     # Combined rotation & translation from raw SMPL-X -> canonical +Z front frame
     final_rot = r_canon @ cum_rot
     final_trans = (r_canon @ cum_trans) + np.array([0.0, 0.0, torso_z_shift], dtype=np.float64)
@@ -544,6 +562,7 @@ def align_smplx_to_trellis(
         "convention": "v_aligned = scale * (R @ v_raw_smplx) + translation (canonical: +Y up, +Z front, +X right)",
         "canonical_frame": "+Y up, +Z front, +X right",
         "trellis_aligned_mesh": str(trellis_aligned_path.resolve()),
+        "trellis_aligned_glb": str(trellis_aligned_glb.resolve()) if trellis_aligned_glb else None,
         "scale": round(float(cum_scale), 6),
         "rotation_matrix": [[round(float(x), 6) for x in row] for row in final_rot],
         "translation": [round(float(x), 6) for x in final_trans],

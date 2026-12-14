@@ -309,7 +309,10 @@ def project_mask_to_garment_mesh(
     if not garment_mask_path.is_file():
         raise FileNotFoundError(f"Garment mask not found: {garment_mask_path}")
 
-    mesh = trimesh.load(str(trellis_obj_path), force="mesh")
+    # Prefer textured .glb twin when available so UV coordinates and 1024x1024 texture atlas survive extraction
+    glb_twin = trellis_obj_path.with_suffix(".glb")
+    source_to_load = glb_twin if glb_twin.is_file() else trellis_obj_path
+    mesh = trimesh.load(str(source_to_load), force="mesh")
     if isinstance(mesh, trimesh.Scene):
         mesh = trimesh.util.concatenate(list(mesh.geometry.values()))
 
@@ -394,13 +397,35 @@ def project_mask_to_garment_mesh(
         face_hits = band[faces].sum(axis=1) >= 2
 
     garment_mesh = mesh.submesh([np.where(face_hits)[0]], append=True)
+
+    # Polish 1: Remove disconnected tiny face islands (< 2% of total garment faces)
+    # to eliminate stray floating triangles below the skirt hem or cuffs.
+    removed_islands = 0
+    try:
+        components = garment_mesh.split(only_watertight=False)
+        if len(components) > 1:
+            total_f = len(garment_mesh.faces)
+            min_faces = max(12, int(0.02 * total_f))
+            kept = [c for c in components if len(c.faces) >= min_faces]
+            if kept and len(kept) < len(components):
+                removed_islands = len(components) - len(kept)
+                garment_mesh = trimesh.util.concatenate(kept) if len(kept) > 1 else kept[0]
+    except Exception:  # noqa: BLE001
+        pass
+
     ensure_dir(output_garment_obj_path.parent)
     garment_mesh.export(str(output_garment_obj_path))
+    garment_glb_path = output_garment_obj_path.with_suffix(".glb")
+    garment_mesh.export(str(garment_glb_path))
     raw_garment_copy = output_garment_obj_path.parent / "garment_layer_raw.obj"
     garment_mesh.export(str(raw_garment_copy))
 
+    has_uv = hasattr(garment_mesh.visual, "uv") and garment_mesh.visual.uv is not None
     return {
         "output_garment_obj": str(output_garment_obj_path.resolve()),
+        "output_garment_glb": str(garment_glb_path.resolve()),
+        "has_uv_texture": bool(has_uv),
+        "removed_small_islands": int(removed_islands),
         "total_trellis_faces": int(len(faces)),
         "garment_faces": int(len(garment_mesh.faces)),
         "garment_vertices": int(len(garment_mesh.vertices)),
@@ -583,7 +608,10 @@ def solve_sdf_penetration(
         raise FileNotFoundError(f"Garment layer mesh not found: {garment_layer_path}")
 
     body_mesh = trimesh.load(str(inner_body_path), force="mesh")
-    garment_mesh = trimesh.load(str(garment_layer_path), force="mesh")
+    # Load textured garment_layer.glb when available so UV atlas is preserved after vertex offset
+    garment_glb_in = garment_layer_path.with_suffix(".glb")
+    garment_src = garment_glb_in if garment_glb_in.is_file() else garment_layer_path
+    garment_mesh = trimesh.load(str(garment_src), force="mesh")
     if isinstance(body_mesh, trimesh.Scene):
         body_mesh = trimesh.util.concatenate(list(body_mesh.geometry.values()))
     if isinstance(garment_mesh, trimesh.Scene):
@@ -601,11 +629,11 @@ def solve_sdf_penetration(
     eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
     # Non-destructive 3-phase strategy:
     # - Uncovered anatomy (head/neck, hands, feet): STRICTLY FROZEN (0.0 cm displacement).
-    # - Garment layer: smooth gentle outward inflation (<= 3.5 cm, diffused) to preserve
-    #   TRELLIS's crisp outer silhouette and avoid jagged ribbons or spikes.
+    # - Garment layer: smooth outward inflation (<= 4.5 cm, diffused) so isolated inner
+    #   body requires minimal deformation and looks anatomically natural when rendered naked.
     # - Hidden garment-covered inner-body vertices (~freeze_mask): smoothly tucked inside
-    #   the opaque garment via differential Laplacian regularization until penetration < 1.0%.
-    max_garment_disp = (3.5 / 170.0) * body_height
+    #   the opaque garment via strong Laplacian regularization until penetration < 1.0%.
+    max_garment_disp = (4.5 / 170.0) * body_height
 
     # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
@@ -662,9 +690,9 @@ def solve_sdf_penetration(
     iters_run = 0
     stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Smooth, gentle Garment-First Outward Inflation (<= 3.5 cm, preserves cloth shape)
+    # Phase A: Smooth Garment-First Outward Inflation (<= 4.5 cm, preserves cloth shape)
     k_neighbors = min(12, len(g0))
-    for _ in range(45):
+    for _ in range(60):
         g_cur = g0 + delta_g
         pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
         if pen_cur < stop_threshold:
@@ -728,8 +756,8 @@ def solve_sdf_penetration(
         inward_dir = 0.70 * nn_nrm + 0.30 * body_nrm0
         inward_dir /= np.maximum(np.linalg.norm(inward_dir, axis=1, keepdims=True), 1e-8)
 
-        lap_scale = lambda_lap * (0.20 if it > 90 else 1.0)
-        lap_mask = np.where(is_viol, 0.12 * lap_scale, lap_scale)[:, None]
+        lap_scale = (1.5 * lambda_lap) * (0.35 if it > 100 else 1.0)
+        lap_mask = np.where(is_viol, 0.25 * lap_scale, lap_scale)[:, None]
         grad_pen = (3.5 * viol[:, None]) * inward_dir
         grad_lap = lap_mask * (lap_b @ delta_v)
 
@@ -771,8 +799,11 @@ def solve_sdf_penetration(
 
     garment_out = output_garment_opt_path or garment_layer_path
     ensure_dir(garment_out.parent)
-    opt_garment_mesh = trimesh.Trimesh(vertices=g_opt, faces=garment_faces, process=False)
-    opt_garment_mesh.export(str(garment_out))
+    # Update vertices in-place on garment_mesh to preserve UV coordinates & 1024x1024 texture atlas
+    garment_mesh.vertices = g_opt
+    garment_mesh.export(str(garment_out))
+    garment_out_glb = garment_out.with_suffix(".glb")
+    garment_mesh.export(str(garment_out_glb))
 
     cm_scale = 170.0 / max(body_height, 1e-6)
     body_disp_norms = np.linalg.norm(delta_v, axis=1)

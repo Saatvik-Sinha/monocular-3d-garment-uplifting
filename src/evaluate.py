@@ -128,6 +128,95 @@ def _rotate_y_axis(verts: Any, up_axis: int, yaw_deg: float) -> Any:
     return out
 
 
+def _extract_mesh_appearance(mesh: Any) -> Tuple[str, Optional[Any], Optional[Any]]:
+    """Extract appearance mode ('uv', 'vertex_color', or 'flat') from a trimesh.Trimesh."""
+    import numpy as np
+
+    vis = getattr(mesh, "visual", None)
+    if vis is None:
+        return ("flat", None, None)
+
+    # 1. UV texture atlas (PBRMaterial.baseColorTexture or SimpleMaterial.image)
+    uv = getattr(vis, "uv", None)
+    mat = getattr(vis, "material", None)
+    if uv is not None and len(uv) == len(mesh.vertices) and mat is not None:
+        tex_img = getattr(mat, "baseColorTexture", None)
+        if tex_img is None:
+            tex_img = getattr(mat, "image", None)
+        if tex_img is not None:
+            try:
+                tex_rgb = np.asarray(tex_img.convert("RGB"), dtype=np.float32)
+                if tex_rgb.ndim == 3 and tex_rgb.shape[0] > 0 and tex_rgb.shape[1] > 0:
+                    return ("uv", np.asarray(uv, dtype=np.float64), tex_rgb)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # 2. Per-vertex RGB colors (e.g., LHM 3DGS SH DC colors)
+    vc = getattr(vis, "vertex_colors", None)
+    if vc is not None and len(vc) == len(mesh.vertices):
+        vc_arr = np.asarray(vc[:, :3], dtype=np.float32)
+        if vc_arr.size > 0 and float(np.std(vc_arr)) > 3.0:
+            return ("vertex_color", vc_arr, None)
+
+    return ("flat", None, None)
+
+
+def repose_tpose_arms_to_standing(lhm_mesh: Any) -> Any:
+    """Smoothly lower LHM canonical T-pose arms (~68 deg) around shoulder hinges for fair comparison.
+
+    Note: Upstream LHM's ``inference.sh`` animation pipeline requires a multi-frame
+    LHM-formatted motion sequence directory (undocumented for single-frame SMPLer-X
+    handoff). This lightweight rigid-hinge arm lowering brings LHM's T-pose into a
+    natural standing silhouette without modifying vertex colors or breaking T4 VRAM.
+    """
+    import numpy as np
+    import trimesh
+
+    verts = np.asarray(lhm_mesh.vertices, dtype=np.float64).copy()
+    extents = verts.max(axis=0) - verts.min(axis=0)
+    up_ax = int(np.argmax(extents))
+    other = [a for a in (0, 1, 2) if a != up_ax]
+    horiz_ax = other[0] if extents[other[0]] >= extents[other[1]] else other[1]
+
+    y = verts[:, up_ax]
+    x = verts[:, horiz_ax]
+    y_min, y_max = float(y.min()), float(y.max())
+    h = max(y_max - y_min, 1e-6)
+    x_mid = 0.5 * (float(x.min()) + float(x.max()))
+    w = max(float(x.max() - x.min()), 1e-6)
+
+    # Only repose if mesh is actually in wide T-pose (width > 0.65 * height)
+    if w / h < 0.65:
+        return lhm_mesh
+
+    rel_top = 1.0 - (y - y_min) / h  # 0 = head top, 1 = feet
+    shoulder_y = y_max - 0.22 * h
+    shoulder_x_off = 0.13 * h
+
+    # Smooth sigmoid weight for left (-x) and right (+x) arms in upper-body band
+    arm_y_w = np.clip((rel_top - 0.14) / 0.05, 0.0, 1.0) * np.clip((0.40 - rel_top) / 0.06, 0.0, 1.0)
+    angle_rad = math.radians(68.0)
+
+    for side in (-1.0, 1.0):
+        px = x_mid + side * shoulder_x_off
+        dist_out = side * (x - px)
+        arm_w = arm_y_w * (1.0 / (1.0 + np.exp(-dist_out / (0.025 * h))))
+        mask = arm_w > 0.02
+        if not np.any(mask):
+            continue
+        theta = -side * angle_rad * arm_w[mask]
+        c = np.cos(theta)
+        s = np.sin(theta)
+        dx = verts[mask, horiz_ax] - px
+        dy = verts[mask, up_ax] - shoulder_y
+        verts[mask, horiz_ax] = px + c * dx - s * dy
+        verts[mask, up_ax] = shoulder_y + s * dx + c * dy
+
+    reposed = lhm_mesh.copy()
+    reposed.vertices = verts
+    return reposed
+
+
 def render_mesh_orthographic(
     meshes: Sequence[Tuple[Any, Tuple[int, int, int]]],
     image_size: Tuple[int, int] = (384, 384),
@@ -135,13 +224,13 @@ def render_mesh_orthographic(
     flip_up: bool = True,
     canonical_z_front: bool = False,
 ) -> Tuple[Any, Any]:
-    """Software-render one or more meshes to (rgb_uint8, mask_bool) via painter's algorithm.
+    """Pure-NumPy z-buffered orthographic rasterizer supporting UV textures & vertex colors.
 
-    When ``canonical_z_front=True``, uses the exact canonical frame (+X right,
-    +Y up, +Z toward camera) so ``yaw_deg=0.0`` always renders the front view.
+    Zero OpenGL/EGL/pyrender dependencies: performs exact barycentric interpolation
+    of UV coordinates (sampling 1024x1024 texture maps), per-vertex RGB colors, or
+    Lambertian-shaded flat colors across a float32 z-buffer.
     """
     import numpy as np
-    from PIL import Image, ImageDraw
 
     w, h = image_size
     all_verts = np.vstack([np.asarray(m.vertices, dtype=np.float64) for m, _ in meshes])
@@ -159,18 +248,24 @@ def render_mesh_orthographic(
     max_ext = float(max(extents[up_axis], extents[horiz_axis], 1e-6))
     scale = 0.86 * min(w, h) / max_ext
 
-    # Light direction in camera space (front-top-right)
-    light_dir = np.array([0.35, 0.45, 0.82], dtype=np.float64)
+    light_dir = np.array([0.30, 0.40, 0.86], dtype=np.float64)
     light_dir /= np.linalg.norm(light_dir)
 
-    tris_2d: List[Tuple[float, List[Tuple[float, float]], Tuple[int, int, int]]] = []
+    rgb_buf = np.full((h, w, 3), 245.0, dtype=np.float32)
+    mask_buf = np.zeros((h, w), dtype=bool)
+    z_buf = np.full((h, w), -np.inf, dtype=np.float32)
+
+    cx = w * 0.5
+    cy = h * 0.5
+    up_sign = -1.0 if flip_up else 1.0
+
     for mesh, base_color in meshes:
         verts = np.asarray(mesh.vertices, dtype=np.float64) - centroid
         if abs(yaw_deg) > 1e-3:
             verts = _rotate_y_axis(verts, up_axis=up_axis, yaw_deg=yaw_deg)
         faces = np.asarray(mesh.faces, dtype=np.int64)
+        mode, attr, tex_rgb = _extract_mesh_appearance(mesh)
 
-        # Subsample faces only if extremely dense (> 35k faces) to keep rendering fast
         if len(faces) > 35000:
             step = max(1, len(faces) // 30000)
             faces = faces[::step]
@@ -178,53 +273,86 @@ def render_mesh_orthographic(
         v0 = verts[faces[:, 0]]
         v1 = verts[faces[:, 1]]
         v2 = verts[faces[:, 2]]
-        e1 = v1 - v0
-        e2 = v2 - v0
-        fn = np.cross(e1, e2)
-        fn_len = np.linalg.norm(fn, axis=1, keepdims=True)
-        fn = np.divide(fn, np.maximum(fn_len, 1e-8))
+        fn = np.cross(v1 - v0, v2 - v0)
+        fn = np.divide(fn, np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-8))
 
-        # Project to (px, py, depth)
-        cx = w * 0.5
-        cy = h * 0.5
-        up_sign = -1.0 if flip_up else 1.0
         px = cx + verts[:, horiz_axis] * scale
         py = cy + up_sign * verts[:, up_axis] * scale
         pz = verts[:, depth_axis]
 
-        # Lambertian shading using camera-space normal components
         n_cam = np.stack([fn[:, horiz_axis], -up_sign * fn[:, up_axis], np.abs(fn[:, depth_axis])], axis=1)
-        shade = 0.28 + 0.72 * np.clip(np.abs(n_cam @ light_dir), 0.0, 1.0)
-        z_mean = (pz[faces[:, 0]] + pz[faces[:, 1]] + pz[faces[:, 2]]) / 3.0
+        lambert = np.clip(np.abs(n_cam @ light_dir), 0.0, 1.0)
+        shade = (0.72 + 0.28 * lambert) if mode in ("uv", "vertex_color") else (0.28 + 0.72 * lambert)
 
-        order = np.argsort(z_mean)
-        r0, g0, b0 = base_color
-        for fi in order:
-            f = faces[fi]
+        f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+        x0, y0, z0 = px[f0], py[f0], pz[f0]
+        x1, y1, z1 = px[f1], py[f1], pz[f1]
+        x2, y2, z2 = px[f2], py[f2], pz[f2]
+
+        denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        valid_tris = np.where(np.abs(denom) > 1e-4)[0]
+
+        if mode == "uv" and tex_rgb is not None:
+            th, tw = tex_rgb.shape[:2]
+            uv_u = attr[:, 0]
+            uv_v = attr[:, 1]
+        elif mode == "vertex_color":
+            vc_arr = attr
+        base_rgb = np.array(base_color, dtype=np.float32)
+
+        for fi in valid_tris:
+            ax, ay, az = x0[fi], y0[fi], z0[fi]
+            bx, by, bz = x1[fi], y1[fi], z1[fi]
+            cx_t, cy_t, cz = x2[fi], y2[fi], z2[fi]
+
+            min_x = max(0, int(math.floor(min(ax, bx, cx_t))))
+            max_x = min(w - 1, int(math.ceil(max(ax, bx, cx_t))))
+            min_y = max(0, int(math.floor(min(ay, by, cy_t))))
+            max_y = min(h - 1, int(math.ceil(max(ay, by, cy_t))))
+            if min_x > max_x or min_y > max_y:
+                continue
+
+            xs_g = np.arange(min_x, max_x + 1, dtype=np.float64)[None, :] + 0.5
+            ys_g = np.arange(min_y, max_y + 1, dtype=np.float64)[:, None] + 0.5
+            inv_d = 1.0 / denom[fi]
+            w0 = ((by - cy_t) * (xs_g - cx_t) + (cx_t - bx) * (ys_g - cy_t)) * inv_d
+            w1 = ((cy_t - ay) * (xs_g - cx_t) + (ax - cx_t) * (ys_g - cy_t)) * inv_d
+            w2 = 1.0 - w0 - w1
+
+            inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+            if not np.any(inside):
+                continue
+
+            z_interp = (w0 * az + w1 * bz + w2 * cz).astype(np.float32)
+            sub_z = z_buf[min_y : max_y + 1, min_x : max_x + 1]
+            closer = inside & (z_interp > sub_z)
+            if not np.any(closer):
+                continue
+
+            sub_z[closer] = z_interp[closer]
+            mask_buf[min_y : max_y + 1, min_x : max_x + 1][closer] = True
             sh = float(shade[fi])
-            col = (
-                int(min(255, r0 * sh)),
-                int(min(255, g0 * sh)),
-                int(min(255, b0 * sh)),
-            )
-            poly = [
-                (float(px[f[0]]), float(py[f[0]])),
-                (float(px[f[1]]), float(py[f[1]])),
-                (float(px[f[2]]), float(py[f[2]])),
-            ]
-            tris_2d.append((float(z_mean[fi]), poly, col))
+            sub_rgb = rgb_buf[min_y : max_y + 1, min_x : max_x + 1]
 
-    tris_2d.sort(key=lambda item: item[0])
-    img = Image.new("RGB", (w, h), (245, 245, 245))
-    mask_img = Image.new("L", (w, h), 0)
-    draw_rgb = ImageDraw.Draw(img)
-    draw_mask = ImageDraw.Draw(mask_img)
+            if mode == "uv" and tex_rgb is not None:
+                i0, i1, i2 = f0[fi], f1[fi], f2[fi]
+                u_p = w0[closer] * uv_u[i0] + w1[closer] * uv_u[i1] + w2[closer] * uv_u[i2]
+                v_p = w0[closer] * uv_v[i0] + w1[closer] * uv_v[i1] + w2[closer] * uv_v[i2]
+                tu = np.clip(np.round((u_p % 1.0) * (tw - 1)).astype(np.int32), 0, tw - 1)
+                tv = np.clip(np.round((1.0 - (v_p % 1.0)) * (th - 1)).astype(np.int32), 0, th - 1)
+                sub_rgb[closer] = np.clip(tex_rgb[tv, tu] * sh, 0.0, 255.0)
+            elif mode == "vertex_color":
+                i0, i1, i2 = f0[fi], f1[fi], f2[fi]
+                c_p = (
+                    w0[closer, None] * vc_arr[i0]
+                    + w1[closer, None] * vc_arr[i1]
+                    + w2[closer, None] * vc_arr[i2]
+                )
+                sub_rgb[closer] = np.clip(c_p * sh, 0.0, 255.0)
+            else:
+                sub_rgb[closer] = np.clip(base_rgb * sh, 0.0, 255.0)
 
-    for _, poly, col in tris_2d:
-        draw_rgb.polygon(poly, fill=col)
-        draw_mask.polygon(poly, fill=255)
-
-    return np.array(img, dtype=np.uint8), (np.array(mask_img, dtype=np.uint8) > 127)
+    return rgb_buf.astype(np.uint8), mask_buf
 
 
 def _crop_and_normalize_mask(mask: Any, size: int = 256) -> Any:
@@ -443,34 +571,69 @@ def _read_json_if_exists(path: str | Path) -> Dict[str, Any]:
     return {}
 
 
+def _compose_disentangled_triptych(
+    inner_body_rgb: Any,
+    garment_front_rgb: Any,
+    garment_back_rgb: Any,
+) -> Any:
+    """Compose Panel 5 (3A. Disentangled Layers): Inner Body | Garment Front (0°) | Garment Back (180°)."""
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    h = inner_body_rgb.shape[0]
+    sub_w = max(1, inner_body_rgb.shape[1] // 3)
+    def _crop_center(img_arr: Any) -> Any:
+        im = Image.fromarray(img_arr)
+        cw = int(im.width * 0.62)
+        x0 = (im.width - cw) // 2
+        return im.crop((x0, 0, x0 + cw, im.height)).resize((sub_w, h), Image.LANCZOS)
+
+    c1 = _crop_center(inner_body_rgb)
+    c2 = _crop_center(garment_front_rgb)
+    c3 = _crop_center(garment_back_rgb)
+    canvas = Image.new("RGB", (sub_w * 3, h), (245, 245, 245))
+    canvas.paste(c1, (0, 0))
+    canvas.paste(c2, (sub_w, 0))
+    canvas.paste(c3, (sub_w * 2, 0))
+    draw = ImageDraw.Draw(canvas)
+    draw.line([(sub_w, 0), (sub_w, h)], fill=(210, 210, 210), width=1)
+    draw.line([(sub_w * 2, 0), (sub_w * 2, h)], fill=(210, 210, 210), width=1)
+    draw.text((4, h - 16), "Body", fill=(60, 60, 60))
+    draw.text((sub_w + 4, h - 16), "Cloth 0°", fill=(60, 60, 60))
+    draw.text((sub_w * 2 + 4, h - 16), "Cloth 180°", fill=(60, 60, 60))
+    return np.array(canvas, dtype=np.uint8)
+
+
 def _save_ablation_figure(
     out_path: Path,
     input_rgb: Any,
     garment_mask: Any,
     render_baseline: Any,
     render_before: Any,
+    render_disentangled: Any,
     render_after: Any,
     pen_before: float,
     pen_after: float,
 ) -> Path:
-    """Save a 5-panel visual comparison grid to ``report/ablation_renders.png``."""
+    """Save a 6-panel publication-quality Track B comparison grid to ``report/ablation_renders.png``."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     ensure_dir(out_path.parent)
-    fig, axes = plt.subplots(1, 5, figsize=(18, 4.2), dpi=150)
+    fig, axes = plt.subplots(1, 6, figsize=(22, 4.4), dpi=150)
     panels = [
         ("Input RGB", input_rgb, None),
         ("SAM 2 Garment Mask", garment_mask, "gray"),
-        ("1. Baseline (LHM-MINI)", render_baseline, None),
+        ("1. Baseline\n(LHM-MINI Posed & RGB)", render_baseline, None),
         (f"2. Before SDF Fix\n(Pen: {pen_before:.2f}%)", render_before, None),
-        (f"3. Full Track B\n(Pen: {pen_after:.2f}%)", render_after, None),
+        ("3A. Disentangled Layers\n(Body | Cloth 0° & 180°)", render_disentangled, None),
+        (f"3B. Full Track B\n(Textured, Pen: {pen_after:.2f}%)", render_after, None),
     ]
     for ax, (title, img, cmap) in zip(axes, panels):
         ax.imshow(img, cmap=cmap)
-        ax.set_title(title, fontsize=10, fontweight="bold")
+        ax.set_title(title, fontsize=9.5, fontweight="bold")
         ax.axis("off")
 
     plt.tight_layout()
@@ -495,15 +658,23 @@ def run_stage3_evaluation(
     resolved_input = resolve_input_image(cfg, input_image=input_image)
     garment_mask_path = Path(cfg["stage2c_disentangle"]["output_mask"]).resolve()
     baseline_obj = Path(cfg["stage1_lhm"]["output_mesh"]).resolve()
+    baseline_glb = baseline_obj.with_suffix(".glb")
+    baseline_src = baseline_glb if baseline_glb.is_file() else baseline_obj
+
     inner_before_obj = Path(cfg["stage2b_smplerx"]["output_inner_body"]).resolve()
+    trellis_aligned_glb = inner_before_obj.parent / "trellis_aligned.glb"
     trellis_aligned_obj = inner_before_obj.parent / "trellis_aligned.obj"
-    use_canonical_z = trellis_aligned_obj.is_file()
-    trellis_obj = (
-        trellis_aligned_obj.resolve()
-        if use_canonical_z
-        else Path(cfg["stage2a_trellis"]["output_obj"]).resolve()
-    )
+    use_canonical_z = trellis_aligned_glb.is_file() or trellis_aligned_obj.is_file()
+    if trellis_aligned_glb.is_file():
+        trellis_obj = trellis_aligned_glb.resolve()
+    elif trellis_aligned_obj.is_file():
+        trellis_obj = trellis_aligned_obj.resolve()
+    else:
+        trellis_obj = Path(cfg["stage2a_trellis"]["output_obj"]).resolve()
+
     garment_obj = Path(cfg["stage2c_disentangle"]["output_garment_obj"]).resolve()
+    garment_glb = garment_obj.with_suffix(".glb")
+    garment_src = garment_glb if garment_glb.is_file() else garment_obj
     inner_after_obj = Path(cfg["stage2c_disentangle"]["output_inner_body_opt"]).resolve()
 
     arcface_path = (
@@ -515,10 +686,10 @@ def run_stage3_evaluation(
         input_rgb, fg_mask = extract_foreground_mask(resolved_input, garment_mask_path)
         garment_mask_vis = np.array(Image.open(str(garment_mask_path)).convert("L"))
 
-        m_baseline = _load_trimesh(baseline_obj)
+        m_baseline = repose_tpose_arms_to_standing(_load_trimesh(baseline_src))
         m_trellis = _load_trimesh(trellis_obj)
         m_inner_before = _load_trimesh(inner_before_obj)
-        m_garment = _load_trimesh(garment_obj)
+        m_garment = _load_trimesh(garment_src)
         m_inner_after = _load_trimesh(inner_after_obj)
 
         # Pick best front-facing yaw maximizing Silhouette IoU (or fixed +Z front when canonicalized)
@@ -650,12 +821,37 @@ def run_stage3_evaluation(
                     "track_b_garment": evaluate_against_3d_gt(garment_obj, gt_path),
                 }
 
+        # Render isolated layers for Panel 5 (3A. Disentangled Layers: Body | Cloth 0° | Cloth 180°)
+        r_body_only, _ = render_mesh_orthographic(
+            [(m_inner_after, (220, 180, 155))],
+            image_size=(384, 384),
+            yaw_deg=0.0,
+            flip_up=True,
+            canonical_z_front=use_canonical_z,
+        )
+        r_cloth_front, _ = render_mesh_orthographic(
+            [(m_garment, (95, 160, 220))],
+            image_size=(384, 384),
+            yaw_deg=0.0,
+            flip_up=True,
+            canonical_z_front=use_canonical_z,
+        )
+        r_cloth_back, _ = render_mesh_orthographic(
+            [(m_garment, (95, 160, 220))],
+            image_size=(384, 384),
+            yaw_deg=180.0,
+            flip_up=True,
+            canonical_z_front=use_canonical_z,
+        )
+        r_disentangled = _compose_disentangled_triptych(r_body_only, r_cloth_front, r_cloth_back)
+
         fig_path = _save_ablation_figure(
             out_path=Path("report/ablation_renders.png"),
             input_rgb=input_rgb,
             garment_mask=garment_mask_vis,
             render_baseline=r_v1,
             render_before=r_v2,
+            render_disentangled=r_disentangled,
             render_after=r_v3,
             pen_before=pen_before,
             pen_after=pen_after,
