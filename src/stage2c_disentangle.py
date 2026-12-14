@@ -597,11 +597,15 @@ def solve_sdf_penetration(
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
     active_body_mask = ~freeze_mask
 
-    # Outward-oriented garment vertex normals for outward cloth offset
+    # Outward-oriented garment vertex normals blended with radial outward direction
+    # so outward cloth lift never slides sideways at curved rims/armholes.
     g_nrm0 = np.asarray(garment_mesh.vertex_normals, dtype=np.float64).copy()
     g_nrm0 /= np.maximum(np.linalg.norm(g_nrm0, axis=1, keepdims=True), 1e-8)
     g_radial = g0 - body_centroid[None, :]
     g_nrm0[np.sum(g_radial * g_nrm0, axis=1) < 0.0] *= -1.0
+    g_rad_unit = g_radial / np.maximum(np.linalg.norm(g_radial, axis=1, keepdims=True), 1e-8)
+    g_out_dir = 0.65 * g_nrm0 + 0.35 * g_rad_unit
+    g_out_dir /= np.maximum(np.linalg.norm(g_out_dir, axis=1, keepdims=True), 1e-8)
 
     lap_g = _build_uniform_laplacian(len(g0), garment_faces)
     lap_b = _build_uniform_laplacian(len(v0), body_faces)
@@ -654,7 +658,7 @@ def solve_sdf_penetration(
         np.add.at(count_w, idx_k, w_k)
         avg_push = np.where(count_w > 0.0, push_mag / np.maximum(count_w, 1e-8), 0.0)
 
-        outward_step = np.minimum(0.55 * avg_push, 0.015 * body_height)[:, None] * g_nrm0
+        outward_step = np.minimum(0.60 * avg_push, 0.015 * body_height)[:, None] * g_out_dir
 
         # Edge-length regularization gradient (mild spring toward rest lengths)
         edge_vec = g_cur[e1] - g_cur[e0]
@@ -690,11 +694,12 @@ def solve_sdf_penetration(
         clamp_scale = np.minimum(1.0, max_body_disp / np.maximum(d_norms, 1e-12))
         delta_v *= clamp_scale
 
-    # Phase C: Targeted outward garment micro-lift if any residual vertices remain
-    for _ in range(80):
+    # Phase C: Targeted outward garment micro-lift along exact penetration normals
+    k_polish = min(12, len(g0))
+    for _ in range(100):
         v_cur = v0 + delta_v
         g_cur = g0 + delta_g
-        pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
+        pen_cur, signed_d, _, nn_nrm, in_band = _eval_pen(v_cur, g_cur)
         if pen_cur < stop_threshold:
             break
         iters_run += 1
@@ -704,15 +709,34 @@ def solve_sdf_penetration(
             break
         viol_pts = v_cur[viol_mask]
         viol_depth = signed_d[viol_mask] + eps
+        viol_nrm = nn_nrm[viol_mask]
+
         g_vert_tree = cKDTree(g_cur)
-        _, idx_k = g_vert_tree.query(viol_pts, k=k_neighbors, workers=-1)
-        if k_neighbors == 1:
+        d_k, idx_k = g_vert_tree.query(viol_pts, k=k_polish, workers=-1)
+        if k_polish == 1:
+            d_k = d_k[:, None]
             idx_k = idx_k[:, None]
 
-        lift = np.zeros(len(g0), dtype=np.float64)
-        np.maximum.at(lift, idx_k, viol_depth[:, None])
-        delta_g += np.minimum(0.70 * lift, 0.015 * body_height)[:, None] * g_nrm0
-        delta_g -= 0.05 * (lap_g @ delta_g)
+        # Weight local garment patch smoothly by inverse distance and push along exact nn_nrm
+        w_k = 1.0 / np.maximum(d_k, 1e-4)
+        w_k /= np.sum(w_k, axis=1, keepdims=True)
+        push_vec = np.zeros_like(g0)
+        w_sum = np.zeros(len(g0), dtype=np.float64)
+        for j in range(k_polish):
+            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_nrm)
+            np.add.at(w_sum, idx_k[:, j], w_k[:, j])
+
+        lifted_mask = w_sum > 0.0
+        avg_vec = np.zeros_like(g0)
+        avg_vec[lifted_mask] = push_vec[lifted_mask] / w_sum[lifted_mask, None]
+        v_norms = np.linalg.norm(avg_vec, axis=1, keepdims=True)
+        step_vec = avg_vec * np.minimum(1.0, (0.018 * body_height) / np.maximum(v_norms, 1e-12))
+        delta_g += 0.85 * step_vec
+
+        # Smooth only non-lifted neighboring garment vertices so cloth transitions cleanly
+        lap_step = 0.06 * (lap_g @ delta_g)
+        lap_step[lifted_mask] = 0.0
+        delta_g -= lap_step
 
     v_opt = v0 + delta_v
     g_opt = g0 + delta_g
