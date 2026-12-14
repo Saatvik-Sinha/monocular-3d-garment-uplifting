@@ -600,10 +600,10 @@ def solve_sdf_penetration(
     proximity_band = 0.14 * max(body_height, 1e-4)
     eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
     # Clamped max displacements (normalized to 170 cm canonical height):
-    # - Inner body: <= 1.5 cm (non-frozen garment-covered vertices only)
-    # - Garment layer: <= 4.0 cm (smooth cloth inflation, prevents spiky ribbons)
+    # - Inner body: <= 1.5 cm (non-frozen garment-covered vertices only; head/hands/feet = 0.0 cm)
+    # - Garment layer: <= 8.0 cm (smooth cloth envelope accommodating TRELLIS vs SMPLer-X pose gap)
     max_body_disp = (1.5 / 170.0) * body_height
-    max_garment_disp = (4.0 / 170.0) * body_height
+    max_garment_disp = (8.0 / 170.0) * body_height
 
     # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
     freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
@@ -616,6 +616,12 @@ def solve_sdf_penetration(
     b_medial[:, up_axis] = v0[:, up_axis]
     b_rad = v0 - b_medial
     body_nrm0[np.sum(b_rad * body_nrm0, axis=1) < 0.0] *= -1.0
+
+    # Smooth outward radial direction for every garment vertex (away from vertical body medial axis)
+    g_medial = np.repeat(body_centroid[None, :], len(g0), axis=0)
+    g_medial[:, up_axis] = g0[:, up_axis]
+    g_rad_dir = g0 - g_medial
+    g_rad_dir /= np.maximum(np.linalg.norm(g_rad_dir, axis=1, keepdims=True), 1e-8)
 
     lap_g = _build_uniform_laplacian(len(g0), garment_faces)
     lap_b = _build_uniform_laplacian(len(v0), body_faces)
@@ -631,18 +637,21 @@ def solve_sdf_penetration(
         )
         return pen, sd, nn_n, in_b
 
-    def _apply_garment_regularization(dg: Any, g_cur: Any, lap_iters: int = 3) -> Any:
-        # Edge-length spring regularization + multi-step Laplacian diffusion + hard 4.0 cm clamp
-        edge_vec = g_cur[e1] - g_cur[e0]
-        cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
-        strain = (cur_len - rest_edge_len) / cur_len
-        spring_force = strain[:, None] * edge_vec
-        edge_grad = np.zeros_like(dg)
-        np.add.at(edge_grad, e0, -spring_force)
-        np.add.at(edge_grad, e1, spring_force)
-        dg = dg - 0.08 * edge_grad
-        for _ in range(lap_iters):
-            dg = dg - 0.25 * (lap_g @ dg)
+    def _apply_garment_regularization(
+        dg: Any, g_cur: Any, lap_weight: float = 0.12, edge_weight: float = 0.03
+    ) -> Any:
+        # Mild edge-length spring + single-pass Laplacian diffusion + hard 8.0 cm clamp
+        if edge_weight > 0.0:
+            edge_vec = g_cur[e1] - g_cur[e0]
+            cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
+            strain = (cur_len - rest_edge_len) / cur_len
+            spring_force = strain[:, None] * edge_vec
+            edge_grad = np.zeros_like(dg)
+            np.add.at(edge_grad, e0, -spring_force)
+            np.add.at(edge_grad, e1, spring_force)
+            dg = dg - edge_weight * edge_grad
+        if lap_weight > 0.0:
+            dg = dg - lap_weight * (lap_g @ dg)
         gn = np.linalg.norm(dg, axis=1, keepdims=True)
         return dg * np.minimum(1.0, max_garment_disp / np.maximum(gn, 1e-12))
 
@@ -652,10 +661,9 @@ def solve_sdf_penetration(
     iters_run = 0
     stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Smooth Garment-First Outward Inflation using SMPL-X body outward normals
-    # (never noisy/inverted garment face normals) + multi-step Laplacian diffusion.
-    phase_a_iters = min(max_iters, 100)
-    k_neighbors = min(10, len(g0))
+    # Phase A: Smooth Garment-First Outward Inflation along blended body-normal + radial direction
+    phase_a_iters = min(max_iters, 120)
+    k_neighbors = min(12, len(g0))
     for _ in range(phase_a_iters):
         g_cur = g0 + delta_g
         pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
@@ -682,16 +690,21 @@ def solve_sdf_penetration(
         push_vec = np.zeros_like(g0)
         w_sum = np.zeros(len(g0), dtype=np.float64)
         for j in range(k_neighbors):
-            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_body_nrm)
+            # Blend SMPL-X outward normal with smooth radial outward direction
+            blended_dir = 0.55 * viol_body_nrm + 0.45 * g_rad_dir[idx_k[:, j]]
+            blended_dir /= np.maximum(np.linalg.norm(blended_dir, axis=1, keepdims=True), 1e-8)
+            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * blended_dir)
             np.add.at(w_sum, idx_k[:, j], w_k[:, j])
 
         active_g = w_sum > 0.0
         avg_push = np.zeros_like(g0)
         avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
         p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
-        outward_step = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
+        outward_step = avg_push * np.minimum(1.0, (0.014 * body_height) / np.maximum(p_norms, 1e-12))
 
-        delta_g = _apply_garment_regularization(delta_g + 0.55 * outward_step, g0 + delta_g, lap_iters=3)
+        delta_g = _apply_garment_regularization(
+            delta_g + 0.75 * outward_step, g0 + delta_g, lap_weight=0.12, edge_weight=0.03
+        )
 
     # Phase B: Secondary Bounded, Clamped Inward Body Adjustment (<= 1.5 cm, non-frozen only)
     for _ in range(80):
@@ -703,8 +716,8 @@ def solve_sdf_penetration(
         iters_run += 1
 
         viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        grad_pen = (2.2 * viol[:, None]) * body_nrm0
-        grad_lap = (0.20 * lambda_lap) * (lap_b @ delta_v)
+        grad_pen = (2.5 * viol[:, None]) * body_nrm0
+        grad_lap = (0.18 * lambda_lap) * (lap_b @ delta_v)
         step = step_size * (grad_pen + grad_lap)
         step[freeze_mask] = 0.0
         delta_v -= step
@@ -714,9 +727,9 @@ def solve_sdf_penetration(
         d_norms = np.linalg.norm(delta_v, axis=1, keepdims=True)
         delta_v *= np.minimum(1.0, max_body_disp / np.maximum(d_norms, 1e-12))
 
-    # Phase C: Smooth Residual Garment Micro-Lift (still clamped <= 4.0 cm + diffused)
-    k_polish = min(12, len(g0))
-    for _ in range(60):
+    # Phase C: Smooth Residual Garment Envelope Polish (clamped <= 8.0 cm, light diffusion)
+    k_polish = min(14, len(g0))
+    for _ in range(100):
         v_cur = v0 + delta_v
         g_cur = g0 + delta_g
         pen_cur, signed_d, _, in_band = _eval_pen(v_cur, g_cur)
@@ -742,15 +755,19 @@ def solve_sdf_penetration(
         push_vec = np.zeros_like(g0)
         w_sum = np.zeros(len(g0), dtype=np.float64)
         for j in range(k_polish):
-            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * viol_body_nrm)
+            blended_dir = 0.55 * viol_body_nrm + 0.45 * g_rad_dir[idx_k[:, j]]
+            blended_dir /= np.maximum(np.linalg.norm(blended_dir, axis=1, keepdims=True), 1e-8)
+            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * blended_dir)
             np.add.at(w_sum, idx_k[:, j], w_k[:, j])
 
         active_g = w_sum > 0.0
         avg_push = np.zeros_like(g0)
         avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
         p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
-        step_vec = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
-        delta_g = _apply_garment_regularization(delta_g + 0.65 * step_vec, g0 + delta_g, lap_iters=2)
+        step_vec = avg_push * np.minimum(1.0, (0.015 * body_height) / np.maximum(p_norms, 1e-12))
+        delta_g = _apply_garment_regularization(
+            delta_g + 0.85 * step_vec, g0 + delta_g, lap_weight=0.06, edge_weight=0.01
+        )
 
     v_opt = v0 + delta_v
     g_opt = g0 + delta_g
