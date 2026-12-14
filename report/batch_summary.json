@@ -1,0 +1,574 @@
+{
+  "completed_count": 11,
+  "failed_count": 0,
+  "completed_subjects": [
+    "subject1",
+    "subject2",
+    "subject3",
+    "subject4",
+    "subject5",
+    "subject6",
+    "subject7",
+    "subject8",
+    "subject9",
+    "subject10",
+    "subject11"
+  ],
+  "failed_subjects": {},
+  "aggregate": {
+    "v1": {
+      "silhouette_iou": {
+        "mean": 0.5999,
+        "std": 0.0617,
+        "min": 0.4382,
+        "max": 0.6897
+      },
+      "landmark_err": {
+        "mean": 0.0828,
+        "std": 0.0393,
+        "min": 0.0137,
+        "max": 0.155
+      },
+      "identity_sim": {
+        "mean": 0.5818,
+        "std": 0.1145,
+        "min": 0.3293,
+        "max": 0.7124
+      },
+      "peak_vram_gb": {
+        "mean": 14.1568,
+        "std": 0.0006,
+        "min": 14.155,
+        "max": 14.157
+      },
+      "runtime_min": {
+        "mean": 2.0523,
+        "std": 0.0177,
+        "min": 2.023,
+        "max": 2.073
+      }
+    },
+    "v2": {
+      "silhouette_iou": {
+        "mean": 0.7197,
+        "std": 0.1352,
+        "min": 0.3697,
+        "max": 0.8339
+      },
+      "landmark_err": {
+        "mean": 0.0482,
+        "std": 0.0361,
+        "min": 0.0171,
+        "max": 0.1211
+      },
+      "identity_sim": {
+        "mean": 0.6374,
+        "std": 0.1188,
+        "min": 0.3484,
+        "max": 0.7605
+      },
+      "penetration_rate_pct": {
+        "mean": 16.033,
+        "std": 7.4258,
+        "min": 6.721,
+        "max": 27.752
+      },
+      "peak_vram_gb": {
+        "mean": 10.9098,
+        "std": 0.3846,
+        "min": 10.632,
+        "max": 12.101
+      },
+      "runtime_min": {
+        "mean": 3.1035,
+        "std": 0.0704,
+        "min": 3.045,
+        "max": 3.316
+      }
+    },
+    "v3": {
+      "silhouette_iou": {
+        "mean": 0.6605,
+        "std": 0.1252,
+        "min": 0.3263,
+        "max": 0.815
+      },
+      "landmark_err": {
+        "mean": 0.0672,
+        "std": 0.0444,
+        "min": 0.0161,
+        "max": 0.1708
+      },
+      "identity_sim": {
+        "mean": 0.6047,
+        "std": 0.1075,
+        "min": 0.3182,
+        "max": 0.7525
+      },
+      "penetration_rate_pct": {
+        "mean": 0.3082,
+        "std": 0.0573,
+        "min": 0.21,
+        "max": 0.391
+      },
+      "peak_vram_gb": {
+        "mean": 10.9098,
+        "std": 0.3846,
+        "min": 10.632,
+        "max": 12.101
+      },
+      "runtime_min": {
+        "mean": 3.513,
+        "std": 0.0983,
+        "min": 3.396,
+        "max": 3.734
+      }
+    },
+    "overall_peak_vram_gb": 14.157,
+    "mean_total_runtime_min": 5.5655
+  },
+  "per_subject": {
+    "subject1": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject1.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.6366,
+          "landmark_err": 0.0648,
+          "identity_sim": 0.5838,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.023
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.8091,
+          "landmark_err": 0.0265,
+          "identity_sim": 0.6998,
+          "penetration_rate_pct": 27.752,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.107
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.7356,
+          "landmark_err": 0.0438,
+          "identity_sim": 0.6161,
+          "penetration_rate_pct": 0.334,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.488
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.511,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject2": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject2.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.6073,
+          "landmark_err": 0.1048,
+          "identity_sim": 0.4706,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.041
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.7477,
+          "landmark_err": 0.0742,
+          "identity_sim": 0.5171,
+          "penetration_rate_pct": 17.594,
+          "peak_vram_gb": 12.101,
+          "runtime_min": 3.045
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.6566,
+          "landmark_err": 0.0893,
+          "identity_sim": 0.5112,
+          "penetration_rate_pct": 0.21,
+          "peak_vram_gb": 12.101,
+          "runtime_min": 3.534
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.575,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject3": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject3.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.4382,
+          "landmark_err": 0.1047,
+          "identity_sim": 0.6341,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.063
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.3697,
+          "landmark_err": 0.1211,
+          "identity_sim": 0.6399,
+          "penetration_rate_pct": 8.076,
+          "peak_vram_gb": 10.739,
+          "runtime_min": 3.098
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.3263,
+          "landmark_err": 0.1157,
+          "identity_sim": 0.5812,
+          "penetration_rate_pct": 0.344,
+          "peak_vram_gb": 10.739,
+          "runtime_min": 3.485
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.548,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject4": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject4.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.5729,
+          "landmark_err": 0.0932,
+          "identity_sim": 0.3293,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.155,
+          "runtime_min": 2.027
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.5923,
+          "landmark_err": 0.1151,
+          "identity_sim": 0.3484,
+          "penetration_rate_pct": 6.721,
+          "peak_vram_gb": 10.706,
+          "runtime_min": 3.092
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.5331,
+          "landmark_err": 0.1708,
+          "identity_sim": 0.3182,
+          "penetration_rate_pct": 0.391,
+          "peak_vram_gb": 10.706,
+          "runtime_min": 3.469
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.155,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.496,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject5": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject5.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.6897,
+          "landmark_err": 0.0462,
+          "identity_sim": 0.5586,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.045
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.7533,
+          "landmark_err": 0.0268,
+          "identity_sim": 0.6145,
+          "penetration_rate_pct": 9.251,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.064
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.7481,
+          "landmark_err": 0.0389,
+          "identity_sim": 0.6027,
+          "penetration_rate_pct": 0.258,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.43
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.475,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject6": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject6.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.5674,
+          "landmark_err": 0.155,
+          "identity_sim": 0.5812,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.035
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.6162,
+          "landmark_err": 0.0365,
+          "identity_sim": 0.5526,
+          "penetration_rate_pct": 27.418,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.316
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.6539,
+          "landmark_err": 0.0994,
+          "identity_sim": 0.6677,
+          "penetration_rate_pct": 0.258,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.734
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.769,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject7": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject7.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.5936,
+          "landmark_err": 0.0137,
+          "identity_sim": 0.4668,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.066
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.83,
+          "landmark_err": 0.0212,
+          "identity_sim": 0.6907,
+          "penetration_rate_pct": 11.704,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.111
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.6842,
+          "landmark_err": 0.0424,
+          "identity_sim": 0.6425,
+          "penetration_rate_pct": 0.382,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.513
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.579,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject8": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject8.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.656,
+          "landmark_err": 0.0521,
+          "identity_sim": 0.7094,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.073
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.7638,
+          "landmark_err": 0.0208,
+          "identity_sim": 0.7605,
+          "penetration_rate_pct": 11.618,
+          "peak_vram_gb": 10.706,
+          "runtime_min": 3.052
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.7214,
+          "landmark_err": 0.0428,
+          "identity_sim": 0.7525,
+          "penetration_rate_pct": 0.239,
+          "peak_vram_gb": 10.706,
+          "runtime_min": 3.422
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.496,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject9": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject9.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.6358,
+          "landmark_err": 0.0982,
+          "identity_sim": 0.6663,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.066
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.8287,
+          "landmark_err": 0.0356,
+          "identity_sim": 0.7437,
+          "penetration_rate_pct": 25.842,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.084
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.815,
+          "landmark_err": 0.0256,
+          "identity_sim": 0.6804,
+          "penetration_rate_pct": 0.296,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.67
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.737,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject10": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject10.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.5994,
+          "landmark_err": 0.1281,
+          "identity_sim": 0.7124,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.063
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.8339,
+          "landmark_err": 0.0353,
+          "identity_sim": 0.7529,
+          "penetration_rate_pct": 16.821,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.098
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.7117,
+          "landmark_err": 0.0542,
+          "identity_sim": 0.6317,
+          "penetration_rate_pct": 0.325,
+          "peak_vram_gb": 10.854,
+          "runtime_min": 3.502
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.565,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    },
+    "subject11": {
+      "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject11.jpg",
+      "ablation": {
+        "1_baseline_lhm_mini": {
+          "silhouette_iou": 0.6025,
+          "landmark_err": 0.05,
+          "identity_sim": 0.6874,
+          "penetration_rate_pct": null,
+          "peak_vram_gb": 14.157,
+          "runtime_min": 2.073
+        },
+        "2_trellis_smplerx_before_fix": {
+          "silhouette_iou": 0.7717,
+          "landmark_err": 0.0171,
+          "identity_sim": 0.6916,
+          "penetration_rate_pct": 13.566,
+          "peak_vram_gb": 10.632,
+          "runtime_min": 3.071
+        },
+        "3_full_track_b_sdf_fix": {
+          "silhouette_iou": 0.6801,
+          "landmark_err": 0.0161,
+          "identity_sim": 0.6476,
+          "penetration_rate_pct": 0.353,
+          "peak_vram_gb": 10.632,
+          "runtime_min": 3.396
+        }
+      },
+      "budgets": {
+        "peak_overall_vram_gb": 14.157,
+        "vram_cap_gb": 15.0,
+        "vram_within_budget": true,
+        "total_pipeline_runtime_min": 5.469,
+        "runtime_budget_min": 20.0,
+        "runtime_within_budget": true,
+        "penetration_below_1pct": true
+      },
+      "optional_3d_gt": null,
+      "ablation_figure": "/content/monocular-3d-garment-uplifting/report/ablation_renders.png"
+    }
+  },
+  "markdown_report": "/content/monocular-3d-garment-uplifting/report/batch_results_summary.md",
+  "gallery_image": "/content/monocular-3d-garment-uplifting/report/batch_ablation_grid.png"
+}
