@@ -44,8 +44,8 @@ def _run_trellis_worker(
     output_glb: Path,
     output_ply: Optional[Path],
     seed: int = 1,
-    simplify: float = 0.95,
-    texture_size: int = 1024,
+    simplify: float = 0.70,
+    texture_size: int = 2048,
     attn_backend: str = "xformers",
     spconv_algo: str = "native",
 ) -> None:
@@ -105,14 +105,34 @@ def _run_trellis_worker(
     print(
         f"[TRELLIS Worker] Baking GLB (simplify={simplify}, texture_size={texture_size})..."
     )
-    glb = postprocessing_utils.to_glb(
-        gaussian_obj,
-        mesh_obj,
-        simplify=simplify,
-        texture_size=texture_size,
-    )
+    used_texture_size = texture_size
+    try:
+        glb = postprocessing_utils.to_glb(
+            gaussian_obj,
+            mesh_obj,
+            simplify=simplify,
+            texture_size=texture_size,
+        )
+    except (torch.cuda.OutOfMemoryError, RuntimeError) as exc:
+        is_oom = isinstance(exc, torch.cuda.OutOfMemoryError) or "out of memory" in str(exc).lower()
+        if not is_oom or texture_size <= 1024:
+            raise
+        used_texture_size = 1024
+        print(
+            f"[TRELLIS Worker] CUDA OOM at texture_size={texture_size}; "
+            f"clearing cache and retrying with texture_size={used_texture_size}..."
+        )
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        glb = postprocessing_utils.to_glb(
+            gaussian_obj,
+            mesh_obj,
+            simplify=simplify,
+            texture_size=used_texture_size,
+        )
     glb.export(str(output_glb))
-    print(f"[TRELLIS Worker] Exported GLB -> {output_glb}")
+    print(f"[TRELLIS Worker] Exported GLB (texture_size={used_texture_size}) -> {output_glb}")
 
 
 def convert_glb_to_obj(
@@ -308,8 +328,8 @@ def main() -> None:
     parser.add_argument("--output_glb", default="outputs/stage2a_trellis/trellis_full.glb")
     parser.add_argument("--output_ply", default="outputs/stage2a_trellis/sample.ply")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--simplify", type=float, default=0.95)
-    parser.add_argument("--texture_size", type=int, default=1024)
+    parser.add_argument("--simplify", type=float, default=0.70)
+    parser.add_argument("--texture_size", type=int, default=2048)
     parser.add_argument("--attn_backend", default="xformers")
     parser.add_argument("--spconv_algo", default="native")
     args = parser.parse_args()

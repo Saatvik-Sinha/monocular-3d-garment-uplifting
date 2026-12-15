@@ -90,6 +90,8 @@ def _archive_subject_outputs(
         Path(cfg["stage2c_disentangle"]["output_mask"]),
         Path(cfg["stage2c_disentangle"]["output_garment_obj"]),
         Path(cfg["stage2c_disentangle"]["output_garment_obj"]).with_suffix(".glb"),
+        Path(cfg["stage2c_disentangle"].get("output_non_garment_obj", "outputs/stage2c_disentangle/non_garment_layer.obj")),
+        Path(cfg["stage2c_disentangle"].get("output_non_garment_obj", "outputs/stage2c_disentangle/non_garment_layer.obj")).with_suffix(".glb"),
         Path(cfg["stage2c_disentangle"]["output_inner_body_opt"]),
     ]
     for src in artifacts:

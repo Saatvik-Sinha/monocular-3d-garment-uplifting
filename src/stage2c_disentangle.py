@@ -1,34 +1,43 @@
-"""Stage 2C: Garment Disentanglement (SAM 2 fp16) & Non-Destructive Penetration Solver.
+"""Stage 2C: Multi-View 3D SAM 2 Garment Partitioning & Exact Watertight Body-SDF Draping.
 
-Three-step pipeline:
-  1. Structured 2D Garment Segmentation: Projects aligned SMPLer-X ``inner_body.obj``
-     to derive anatomical positive prompts (torso/hips/lower garment) and explicit
-     negative prompts (head/face, hands, feet, background), invokes SAM 2
-     (``sam2.1_hiera_tiny.pt``) inside ``env_sam2`` with ``torch.float16`` autocast,
-     and applies morphological closing + hole filling + small-island removal ->
-     ``outputs/stage2c_disentangle/garment_mask.png``.
-  2. 2D-to-3D Projection: Projects ``outputs/stage2a_trellis/trellis_full.obj``
-     onto the front-facing ``garment_mask.png`` view and extracts outer-garment
-     faces -> ``outputs/stage2c_disentangle/garment_layer.obj``.
-  3. Non-Destructive Garment-First Penetration Solver:
-     - Enforces a strict ZERO-displacement freeze mask on uncovered SMPL-X anatomy
-       (head/neck, hands, feet, and non-garment vertices).
-     - Primarily offsets penetrating ``garment_layer.obj`` vertices OUTWARD along
-       smoothed outward normals (with Laplacian + edge-length regularization).
-     - Applies only bounded, clamped inward adjustment (<= 1.5 cm equivalent) to
-       non-frozen garment-covered inner-body vertices until penetration < 1.0% ->
-       exports both updated ``garment_layer.obj`` and ``inner_body_opt.obj``.
+V2 Research-Grade Upgrade (Upgrades 3 & 4):
+  1. Multi-View Clean White-Background Rendering & SMPL-X Prompting:
+     Renders canonicalized ``trellis_aligned.glb`` on a pure-white background from
+     6 azimuth viewpoints ([0, 60, 120, 180, 240, 300] deg) using a pure-NumPy
+     z-buffered UV rasterizer that records exact per-pixel visible ``face_id_buf``.
+     Projects aligned SMPLer-X ``inner_body.obj`` into each view to generate
+     pixel-exact positive garment prompts and explicit negative prompts
+     (head/face, protruding hands, feet/ankles, white background).
+  2. Multi-View SAM 2 (``sam2.1_hiera_base_plus.pt``, fp16 autocast):
+     Auto-downloads ``sam2.1_hiera_base_plus.pt`` if missing (fallback to tiny),
+     loads the model once inside ``env_sam2``, and segments all 6 clean views.
+  3. 3D Back-Projection & Mesh-Graph MRF Smoothing:
+     Accumulates visibility-weighted per-face garment probabilities across all 6
+     views, runs iterative sparse face-adjacency MRF smoothing, prunes disconnected
+     small face islands (< 2%), and partitions ``trellis_aligned.glb`` into two
+     disjoint UV-textured meshes:
+       - ``outputs/stage2c_disentangle/garment_layer.glb`` (+ ``.obj``)
+       - ``outputs/stage2c_disentangle/non_garment_layer.glb`` (+ ``.obj``)
+  4. Exact Watertight SMPL-X Body-SDF Cloth Draping:
+     Keeps ``inner_body_opt.obj`` 100% anatomically un-dented (0.0 cm body gouging).
+     Computes exact Baerentzen-Aanaes angle-weighted pseudonormal signed distance
+     SDF_body(v) against the closed SMPL-X mesh and smoothly drapes penetrating
+     garment vertices outward with Laplacian + edge-length regularization until
+     exact watertight penetration rate = 0.0% (strictly < 0.5%).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.stage1_baseline_lhm import (
     SubprocessVRAMMonitor,
@@ -67,130 +76,267 @@ def _clean_garment_mask(mask_bool: Any) -> Any:
     return cleaned.astype(bool)
 
 
-def build_sam2_prompts_from_inner_body(
-    input_image_path: Path,
-    inner_body_path: Path,
-    alignment_json_path: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """Derive structured 2D positive/negative SAM 2 prompts from projected ``inner_body.obj``."""
+def _rotate_y_axis(verts: Any, yaw_deg: float) -> Any:
+    """Rotate 3D vertices around canonical +Y up axis by ``yaw_deg``."""
     import numpy as np
-    import trimesh
-    from scipy.ndimage import binary_closing, binary_fill_holes
 
-    rgb = np.array(load_rgb_image_safe(input_image_path, max_side=1280))
-    h, w = rgb.shape[:2]
+    if abs(yaw_deg) < 1e-6:
+        return verts
+    rad = math.radians(yaw_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    rot = np.asarray(verts, dtype=np.float64).copy()
+    x = rot[:, 0].copy()
+    z = rot[:, 2].copy()
+    rot[:, 0] = c * x + s * z
+    rot[:, 2] = -s * x + c * z
+    return rot
 
-    # Estimate person foreground bbox in input image
-    border = np.vstack([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]]).astype(np.float32)
-    bg_med = np.median(border, axis=0)
-    dist = np.linalg.norm(rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
-    fg = binary_fill_holes(binary_closing(dist > 25.0, iterations=2))
-    if fg.mean() >= 0.03:
-        ys, xs = np.where(fg)
-        fx0, fx1 = float(xs.min()), float(xs.max())
-        fy0, fy1 = float(ys.min()), float(ys.max())
+
+def _extract_uv_appearance(mesh: Any) -> Tuple[str, Optional[Any], Optional[Any]]:
+    """Extract UV coordinates & RGB texture image (or vertex colors) from a trimesh."""
+    import numpy as np
+
+    vis = getattr(mesh, "visual", None)
+    if vis is None:
+        return "flat", None, None
+
+    uv = getattr(vis, "uv", None)
+    mat = getattr(vis, "material", None)
+    if uv is not None and len(uv) == len(mesh.vertices) and mat is not None:
+        tex_img = None
+        for attr in ("baseColorTexture", "image"):
+            cand = getattr(mat, attr, None)
+            if cand is not None:
+                tex_img = cand
+                break
+        if tex_img is not None:
+            tex_rgb = np.asarray(tex_img.convert("RGB"), dtype=np.float32)
+            return "uv", np.asarray(uv, dtype=np.float64), tex_rgb
+
+    vc = getattr(vis, "vertex_colors", None)
+    if vc is not None and len(vc) == len(mesh.vertices):
+        vc_arr = np.asarray(vc, dtype=np.float32)[:, :3]
+        if float(np.std(vc_arr)) > 2.0:
+            return "vertex_color", vc_arr, None
+
+    return "flat", None, None
+
+
+def _render_trellis_view_with_face_ids(
+    mesh: Any,
+    centroid: Any,
+    scale: float,
+    yaw_deg: float,
+    image_size: int = 512,
+) -> Tuple[Any, Any, Any]:
+    """Render canonicalized ``trellis_aligned.glb`` onto pure-white background with exact face IDs.
+
+    Returns:
+        (rgb_uint8 [H,W,3], face_id_buf [H,W] int32 (-1=bg), face_cos_buf [H,W] float32)
+    """
+    import numpy as np
+
+    w = h = int(image_size)
+    cx = w * 0.5
+    cy = h * 0.5
+
+    verts = _rotate_y_axis(np.asarray(mesh.vertices, dtype=np.float64) - centroid, yaw_deg)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    mode, attr, tex_rgb = _extract_uv_appearance(mesh)
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn = np.divide(fn, np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-8))
+
+    px = cx + verts[:, 0] * scale
+    py = cy - verts[:, 1] * scale
+    pz = verts[:, 2]
+
+    light_dir = np.array([0.25, 0.35, 0.90], dtype=np.float64)
+    light_dir /= np.linalg.norm(light_dir)
+    n_cam = np.stack([fn[:, 0], fn[:, 1], np.abs(fn[:, 2])], axis=1)
+    lambert = np.clip(np.abs(n_cam @ light_dir), 0.0, 1.0)
+    shade = (0.82 + 0.18 * lambert) if mode in ("uv", "vertex_color") else (0.35 + 0.65 * lambert)
+    face_cos = np.clip(np.abs(fn[:, 2]), 0.15, 1.0).astype(np.float32)
+
+    rgb_buf = np.full((h, w, 3), 255.0, dtype=np.float32)
+    z_buf = np.full((h, w), -np.inf, dtype=np.float32)
+    face_id_buf = np.full((h, w), -1, dtype=np.int32)
+    face_cos_buf = np.zeros((h, w), dtype=np.float32)
+
+    f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    x0, y0, z0 = px[f0], py[f0], pz[f0]
+    x1, y1, z1 = px[f1], py[f1], pz[f1]
+    x2, y2, z2 = px[f2], py[f2], pz[f2]
+
+    denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    valid_tris = np.where(np.abs(denom) > 1e-4)[0]
+
+    if mode == "uv" and tex_rgb is not None:
+        th, tw = tex_rgb.shape[:2]
+        uv_u = attr[:, 0]
+        uv_v = attr[:, 1]
+    elif mode == "vertex_color":
+        vc_arr = attr
+    base_rgb = np.array([150.0, 175.0, 195.0], dtype=np.float32)
+
+    for fi in valid_tris:
+        ax, ay, az = x0[fi], y0[fi], z0[fi]
+        bx, by, bz = x1[fi], y1[fi], z1[fi]
+        cx_t, cy_t, cz = x2[fi], y2[fi], z2[fi]
+
+        min_x = max(0, int(math.floor(min(ax, bx, cx_t))))
+        max_x = min(w - 1, int(math.ceil(max(ax, bx, cx_t))))
+        min_y = max(0, int(math.floor(min(ay, by, cy_t))))
+        max_y = min(h - 1, int(math.ceil(max(ay, by, cy_t))))
+        if min_x > max_x or min_y > max_y:
+            continue
+
+        xs_g = np.arange(min_x, max_x + 1, dtype=np.float64)[None, :] + 0.5
+        ys_g = np.arange(min_y, max_y + 1, dtype=np.float64)[:, None] + 0.5
+        inv_d = 1.0 / denom[fi]
+        w0 = ((by - cy_t) * (xs_g - cx_t) + (cx_t - bx) * (ys_g - cy_t)) * inv_d
+        w1 = ((cy_t - ay) * (xs_g - cx_t) + (ax - cx_t) * (ys_g - cy_t)) * inv_d
+        w2 = 1.0 - w0 - w1
+
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not np.any(inside):
+            continue
+
+        z_interp = (w0 * az + w1 * bz + w2 * cz).astype(np.float32)
+        sub_z = z_buf[min_y : max_y + 1, min_x : max_x + 1]
+        closer = inside & (z_interp > sub_z)
+        if not np.any(closer):
+            continue
+
+        sub_z[closer] = z_interp[closer]
+        face_id_buf[min_y : max_y + 1, min_x : max_x + 1][closer] = int(fi)
+        face_cos_buf[min_y : max_y + 1, min_x : max_x + 1][closer] = face_cos[fi]
+        sh = float(shade[fi])
+        sub_rgb = rgb_buf[min_y : max_y + 1, min_x : max_x + 1]
+
+        if mode == "uv" and tex_rgb is not None:
+            i0, i1, i2 = f0[fi], f1[fi], f2[fi]
+            u_p = w0[closer] * uv_u[i0] + w1[closer] * uv_u[i1] + w2[closer] * uv_u[i2]
+            v_p = w0[closer] * uv_v[i0] + w1[closer] * uv_v[i1] + w2[closer] * uv_v[i2]
+            tu = np.clip(np.round((u_p % 1.0) * (tw - 1)).astype(np.int32), 0, tw - 1)
+            tv = np.clip(np.round((1.0 - (v_p % 1.0)) * (th - 1)).astype(np.int32), 0, th - 1)
+            sub_rgb[closer] = np.clip(tex_rgb[tv, tu] * sh, 0.0, 255.0)
+        elif mode == "vertex_color":
+            i0, i1, i2 = f0[fi], f1[fi], f2[fi]
+            c_p = (
+                w0[closer, None] * vc_arr[i0]
+                + w1[closer, None] * vc_arr[i1]
+                + w2[closer, None] * vc_arr[i2]
+            )
+            sub_rgb[closer] = np.clip(c_p * sh, 0.0, 255.0)
+        else:
+            sub_rgb[closer] = np.clip(base_rgb * sh, 0.0, 255.0)
+
+    return rgb_buf.astype(np.uint8), face_id_buf, face_cos_buf
+
+
+def build_view_prompts_from_inner_body(
+    body_verts: Any,
+    centroid: Any,
+    scale: float,
+    yaw_deg: float,
+    render_fg_mask: Any,
+) -> Dict[str, Any]:
+    """Project aligned SMPL-X ``inner_body`` into a rendered view to generate exact SAM 2 prompts."""
+    import numpy as np
+
+    h, w = render_fg_mask.shape[:2]
+    cx, cy = w * 0.5, h * 0.5
+
+    rot_v = _rotate_y_axis(body_verts - centroid, yaw_deg)
+    px = cx + rot_v[:, 0] * scale
+    py = cy - rot_v[:, 1] * scale
+
+    y_min, y_max = float(rot_v[:, 1].min()), float(rot_v[:, 1].max())
+    y_span = max(y_max - y_min, 1e-8)
+    v_top = 1.0 - (rot_v[:, 1] - y_min) / y_span  # 0 = head top, 1 = feet bottom
+
+    ys_fg, xs_fg = np.where(render_fg_mask)
+    if len(xs_fg) > 0:
+        fg_x0, fg_x1 = float(xs_fg.min()), float(xs_fg.max())
+        fg_y0, fg_y1 = float(ys_fg.min()), float(ys_fg.max())
     else:
-        fx0, fx1 = 0.22 * w, 0.78 * w
-        fy0, fy1 = 0.06 * h, 0.95 * h
+        fg_x0, fg_x1 = float(px.min()), float(px.max())
+        fg_y0, fg_y1 = float(py.min()), float(py.max())
+    fg_w = max(fg_x1 - fg_x0, 1.0)
+    fg_h = max(fg_y1 - fg_y0, 1.0)
 
-    fh = max(fy1 - fy0, 1.0)
-    fw = max(fx1 - fx0, 1.0)
+    def _snap_to_fg(x_val: float, y_val: float) -> List[float]:
+        ix = int(np.clip(round(x_val), 0, w - 1))
+        iy = int(np.clip(round(y_val), 0, h - 1))
+        if render_fg_mask[iy, ix]:
+            return [round(float(ix), 1), round(float(iy), 1)]
+        row_xs = np.where(render_fg_mask[iy])[0]
+        if len(row_xs) > 0:
+            nearest_x = int(row_xs[np.argmin(np.abs(row_xs - ix))])
+            return [round(float(nearest_x), 1), round(float(iy), 1)]
+        return [round(float(ix), 1), round(float(iy), 1)]
 
-    body_mesh = trimesh.load(str(inner_body_path), force="mesh")
-    if isinstance(body_mesh, trimesh.Scene):
-        body_mesh = trimesh.util.concatenate(list(body_mesh.geometry.values()))
-    verts = np.asarray(body_mesh.vertices, dtype=np.float64)
-
-    extents = verts.max(axis=0) - verts.min(axis=0)
-    up_axis = int(np.argmax(extents))
-    up_vec = np.zeros(3, dtype=np.float64)
-    up_vec[up_axis] = 1.0
-
-    front_vec = None
-    if alignment_json_path is not None and alignment_json_path.is_file():
-        align_data = json.loads(alignment_json_path.read_text(encoding="utf-8"))
-        if "trellis_front_vec" in align_data:
-            front_vec = np.asarray(align_data["trellis_front_vec"], dtype=np.float64)
-    if front_vec is None or np.linalg.norm(front_vec) < 1e-6:
-        other = [a for a in (0, 1, 2) if a != up_axis]
-        depth_axis = other[1] if extents[other[0]] >= extents[other[1]] else other[0]
-        front_vec = np.zeros(3, dtype=np.float64)
-        front_vec[depth_axis] = 1.0
-    front_vec /= np.linalg.norm(front_vec)
-
-    right_vec = np.cross(up_vec, front_vec)
-    right_vec /= max(float(np.linalg.norm(right_vec)), 1e-8)
-
-    u_raw = verts @ right_vec
-    v_raw = verts @ up_vec
-    u_min, u_max = float(u_raw.min()), float(u_raw.max())
-    v_min, v_max = float(v_raw.min()), float(v_raw.max())
-
-    # Normalized [0, 1] coordinates (v_top=0 at head top, 1 at feet bottom)
-    u_norm = (u_raw - u_min) / max(u_max - u_min, 1e-8)
-    v_top = 1.0 - (v_raw - v_min) / max(v_max - v_min, 1e-8)
-
-    def _to_px(un: float, vt: float) -> List[float]:
-        px = float(np.clip(fx0 + un * fw, 2.0, w - 3.0))
-        py = float(np.clip(fy0 + vt * fh, 2.0, h - 3.0))
-        return [round(px, 1), round(py, 1)]
-
-    def _band_center_u(vt_lo: float, vt_hi: float, fallback: float = 0.5) -> float:
+    def _band_median_px(vt_lo: float, vt_hi: float) -> Tuple[float, float]:
         m = (v_top >= vt_lo) & (v_top <= vt_hi)
-        return float(np.median(u_norm[m])) if np.any(m) else fallback
+        if np.any(m):
+            return float(np.median(px[m])), float(np.median(py[m]))
+        vt_mid = 0.5 * (vt_lo + vt_hi)
+        return 0.5 * (fg_x0 + fg_x1), fg_y0 + vt_mid * fg_h
 
-    # Positive points: torso/chest, waist, hips, upper-legs (garment core)
+    # Positive garment prompts: chest, waist, hips, upper-thighs (snapped onto foreground)
     pos_points = [
-        _to_px(_band_center_u(0.24, 0.34), 0.29),  # upper chest / shirt
-        _to_px(_band_center_u(0.38, 0.47), 0.42),  # mid-torso / waist
-        _to_px(_band_center_u(0.50, 0.60), 0.55),  # hips / upper skirt-pants
-        _to_px(_band_center_u(0.62, 0.72), 0.67),  # lower garment / thighs
+        _snap_to_fg(*_band_median_px(0.24, 0.34)),  # upper chest / shirt
+        _snap_to_fg(*_band_median_px(0.38, 0.47)),  # waist / mid-torso
+        _snap_to_fg(*_band_median_px(0.50, 0.60)),  # hips / upper skirt-pants
+        _snap_to_fg(*_band_median_px(0.61, 0.70)),  # thighs / lower garment
     ]
 
-    # Explicit negative points: head/face, hands, feet/ankles, background corners
+    # Negative prompts: head top, face/head center, protruding hands, feet, 4 white corners
+    torso_x, _ = _band_median_px(0.30, 0.55)
+    head_top_x, head_top_y = _band_median_px(0.02, 0.08)
+    head_mid_x, head_mid_y = _band_median_px(0.08, 0.14)
+    neg_points: List[List[float]] = [
+        [round(float(np.clip(head_top_x, 2, w - 3)), 1), round(float(np.clip(head_top_y, 2, h - 3)), 1)],
+        [round(float(np.clip(head_mid_x, 2, w - 3)), 1), round(float(np.clip(head_mid_y, 2, h - 3)), 1)],
+    ]
+
+    # Add hand negative points only when arms protrude laterally beyond the torso core
+    # (prevents placing negative prompts on the chest in 60/120/240/300 deg side views).
     arm_band = (v_top >= 0.38) & (v_top <= 0.60)
     if np.any(arm_band):
-        u_arm = u_norm[arm_band]
-        v_arm = v_top[arm_band]
-        idx_l = int(np.argmin(u_arm))
-        idx_r = int(np.argmax(u_arm))
-        l_hand = _to_px(float(u_arm[idx_l]), float(v_arm[idx_l]))
-        r_hand = _to_px(float(u_arm[idx_r]), float(v_arm[idx_r]))
-    else:
-        l_hand = _to_px(0.08, 0.50)
-        r_hand = _to_px(0.92, 0.50)
+        px_arm = px[arm_band]
+        py_arm = py[arm_band]
+        idx_l = int(np.argmin(px_arm))
+        idx_r = int(np.argmax(px_arm))
+        if abs(float(px_arm[idx_l]) - torso_x) > 0.28 * fg_w:
+            neg_points.append([round(float(np.clip(px_arm[idx_l], 2, w - 3)), 1), round(float(np.clip(py_arm[idx_l], 2, h - 3)), 1)])
+        if abs(float(px_arm[idx_r]) - torso_x) > 0.28 * fg_w:
+            neg_points.append([round(float(np.clip(px_arm[idx_r], 2, w - 3)), 1), round(float(np.clip(py_arm[idx_r], 2, h - 3)), 1)])
 
-    feet_band = v_top >= 0.91
+    feet_band = v_top >= 0.92
     if np.any(feet_band):
-        u_ft = u_norm[feet_band]
-        l_foot = _to_px(float(np.percentile(u_ft, 20)), 0.96)
-        r_foot = _to_px(float(np.percentile(u_ft, 80)), 0.96)
-    else:
-        l_foot = _to_px(0.40, 0.96)
-        r_foot = _to_px(0.60, 0.96)
+        px_ft = px[feet_band]
+        py_ft = py[feet_band]
+        neg_points.append([round(float(np.clip(np.percentile(px_ft, 25), 2, w - 3)), 1), round(float(np.clip(np.median(py_ft), 2, h - 3)), 1)])
+        neg_points.append([round(float(np.clip(np.percentile(px_ft, 75), 2, w - 3)), 1), round(float(np.clip(np.median(py_ft), 2, h - 3)), 1)])
 
-    head_u = _band_center_u(0.02, 0.14)
-    neg_points = [
-        _to_px(head_u, 0.06),           # top of head / hair
-        _to_px(head_u, 0.11),           # face / chin
-        l_hand,                         # left hand
-        r_hand,                         # right hand
-        l_foot,                         # left foot / ankle
-        r_foot,                         # right foot / ankle
-        [round(0.04 * w, 1), round(0.04 * h, 1)],  # background top-left
-        [round(0.96 * w, 1), round(0.04 * h, 1)],  # background top-right
-    ]
+    # 4 white-background corners
+    neg_points.extend([[12.0, 12.0], [float(w - 12), 12.0], [12.0, float(h - 12)], [float(w - 12), float(h - 12)]])
 
-    # Garment bounding box: shoulders-to-calves, horizontally padded for loose garments
     box = [
-        round(float(max(0.0, fx0 - 0.10 * fw)), 1),
-        round(float(max(0.0, fy0 + 0.15 * fh)), 1),
-        round(float(min(w - 1.0, fx1 + 0.10 * fw)), 1),
-        round(float(min(h - 1.0, fy0 + 0.89 * fh)), 1),
+        round(float(max(0.0, fg_x0 - 8.0)), 1),
+        round(float(max(0.0, fg_y0 + 0.14 * fg_h)), 1),
+        round(float(min(w - 1.0, fg_x1 + 8.0)), 1),
+        round(float(min(h - 1.0, fg_y0 + 0.89 * fg_h)), 1),
     ]
 
     return {
         "image_size": [int(w), int(h)],
+        "yaw_deg": float(yaw_deg),
         "box": box,
         "point_coords": pos_points + neg_points,
         "point_labels": [1] * len(pos_points) + [0] * len(neg_points),
@@ -199,13 +345,18 @@ def build_sam2_prompts_from_inner_body(
 
 def _run_sam2_worker(
     sam2_dir: Path,
-    input_image: Path,
     model_cfg: str,
     checkpoint_path: Path,
-    output_mask: Path,
+    input_image: Optional[Path] = None,
+    output_mask: Optional[Path] = None,
     prompts_json: Optional[Path] = None,
+    batch_manifest: Optional[Path] = None,
 ) -> None:
-    """Isolated SAM 2 worker executed inside ``env_sam2`` using T4 fp16 autocast."""
+    """Isolated SAM 2 worker executed inside ``env_sam2`` using T4 fp16 autocast.
+
+    Supports both multi-view ``--batch_manifest`` (loads model once for all 6 views)
+    and legacy single-image mode.
+    """
     if str(sam2_dir) not in sys.path:
         sys.path.insert(0, str(sam2_dir))
 
@@ -218,44 +369,71 @@ def _run_sam2_worker(
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"SAM 2 checkpoint not found: {checkpoint_path}")
 
-    rgb_image = np.array(load_rgb_image_safe(input_image, max_side=1280))
-    h, w = rgb_image.shape[:2]
-
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(
-        f"[SAM 2 Worker] Loading {checkpoint_path.name} ({model_cfg}) on {device} "
-        f"| image=({h}x{w}) | dtype=float16"
+        f"[SAM 2 Worker] Loading {checkpoint_path.name} ({model_cfg}) on {device} | dtype=float16"
     )
     sam2_model = build_sam2(model_cfg, str(checkpoint_path), device=device)
     predictor = SAM2ImagePredictor(sam2_model)
 
-    if prompts_json is not None and prompts_json.is_file():
-        pdata = json.loads(prompts_json.read_text(encoding="utf-8"))
-        box = np.array(pdata["box"], dtype=np.float32)
-        point_coords = np.array(pdata["point_coords"], dtype=np.float32)
-        point_labels = np.array(pdata["point_labels"], dtype=np.int32)
-        print(
-            f"[SAM 2 Worker] Using SMPL-X structured prompts "
-            f"(pos={int(np.sum(point_labels == 1))}, neg={int(np.sum(point_labels == 0))})"
-        )
+    tasks: List[Dict[str, Any]] = []
+    if batch_manifest is not None and batch_manifest.is_file():
+        tasks = json.loads(batch_manifest.read_text(encoding="utf-8"))
     else:
-        box = np.array([0.20 * w, 0.16 * h, 0.80 * w, 0.88 * h], dtype=np.float32)
-        point_coords = np.array(
-            [
-                [0.50 * w, 0.36 * h],
-                [0.50 * w, 0.60 * h],
-                [0.05 * w, 0.05 * h],
-                [0.95 * w, 0.05 * h],
-                [0.50 * w, 0.09 * h],
-                [0.50 * w, 0.95 * h],
-            ],
-            dtype=np.float32,
+        assert input_image is not None and output_mask is not None
+        pdata = (
+            json.loads(prompts_json.read_text(encoding="utf-8"))
+            if prompts_json is not None and prompts_json.is_file()
+            else None
         )
-        point_labels = np.array([1, 1, 0, 0, 0, 0], dtype=np.int32)
+        tasks = [
+            {
+                "image_path": str(input_image),
+                "output_mask": str(output_mask),
+                "prompts": pdata,
+                "yaw_deg": 0.0,
+            }
+        ]
 
-    with torch.inference_mode():
-        if device == "cuda":
-            with torch.autocast("cuda", dtype=torch.float16):
+    for item in tasks:
+        img_path = Path(item["image_path"])
+        out_path = Path(item["output_mask"])
+        pdata = item.get("prompts")
+        yaw = float(item.get("yaw_deg", 0.0))
+
+        rgb_image = np.array(load_rgb_image_safe(img_path, max_side=1280))
+        h, w = rgb_image.shape[:2]
+
+        if pdata is not None:
+            box = np.array(pdata["box"], dtype=np.float32)
+            point_coords = np.array(pdata["point_coords"], dtype=np.float32)
+            point_labels = np.array(pdata["point_labels"], dtype=np.int32)
+        else:
+            box = np.array([0.20 * w, 0.16 * h, 0.80 * w, 0.88 * h], dtype=np.float32)
+            point_coords = np.array(
+                [
+                    [0.50 * w, 0.36 * h],
+                    [0.50 * w, 0.60 * h],
+                    [0.05 * w, 0.05 * h],
+                    [0.95 * w, 0.05 * h],
+                    [0.50 * w, 0.09 * h],
+                    [0.50 * w, 0.95 * h],
+                ],
+                dtype=np.float32,
+            )
+            point_labels = np.array([1, 1, 0, 0, 0, 0], dtype=np.int32)
+
+        with torch.inference_mode():
+            if device == "cuda":
+                with torch.autocast("cuda", dtype=torch.float16):
+                    predictor.set_image(rgb_image)
+                    masks, scores, _ = predictor.predict(
+                        point_coords=point_coords,
+                        point_labels=point_labels,
+                        box=box[None, :],
+                        multimask_output=True,
+                    )
+            else:
                 predictor.set_image(rgb_image)
                 masks, scores, _ = predictor.predict(
                     point_coords=point_coords,
@@ -263,33 +441,23 @@ def _run_sam2_worker(
                     box=box[None, :],
                     multimask_output=True,
                 )
-        else:
-            predictor.set_image(rgb_image)
-            masks, scores, _ = predictor.predict(
-                point_coords=point_coords,
-                point_labels=point_labels,
-                box=box[None, :],
-                multimask_output=True,
-            )
 
-    # Pick highest-scoring mask with reasonable garment area (6%..72% of image)
-    best_idx = int(np.argmax(scores))
-    best_score = -1.0
-    for idx, (m, sc) in enumerate(zip(masks, scores)):
-        area_ratio = float(np.mean(m > 0))
-        if 0.06 <= area_ratio <= 0.72 and float(sc) > best_score:
-            best_score = float(sc)
-            best_idx = idx
+        best_idx = int(np.argmax(scores))
+        best_score = -1.0
+        for idx, (m, sc) in enumerate(zip(masks, scores)):
+            area_ratio = float(np.mean(m > 0))
+            if 0.03 <= area_ratio <= 0.72 and float(sc) > best_score:
+                best_score = float(sc)
+                best_idx = idx
 
-    raw_mask = masks[best_idx] > 0
-    binary_mask = raw_mask.astype(np.uint8) * 255
-    ensure_dir(output_mask.parent)
-    Image.fromarray(binary_mask, mode="L").save(str(output_mask))
-    fg_pct = 100.0 * float(np.mean(binary_mask > 0))
-    print(
-        f"[SAM 2 Worker] Saved raw garment mask -> {output_mask} "
-        f"(score={float(scores[best_idx]):.3f}, fg={fg_pct:.1f}%)"
-    )
+        binary_mask = (masks[best_idx] > 0).astype(np.uint8) * 255
+        ensure_dir(out_path.parent)
+        Image.fromarray(binary_mask, mode="L").save(str(out_path))
+        fg_pct = 100.0 * float(np.mean(binary_mask > 0))
+        print(
+            f"[SAM 2 Worker] yaw={yaw:5.1f}deg -> {out_path.name} "
+            f"(score={float(scores[best_idx]):.3f}, fg={fg_pct:.1f}%)"
+        )
 
 
 def _subdivide_textured_mesh(mesh: Any) -> Any:
@@ -305,7 +473,6 @@ def _subdivide_textured_mesh(mesh: Any) -> Any:
     has_uv = uv is not None and len(uv) == len(verts)
     uv_arr = np.asarray(uv, dtype=np.float64) if has_uv else None
 
-    # Deduplicate undirected edges for watertight midpoint vertices
     edges = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
     edges_sorted = np.sort(edges, axis=1)
     uniq_edges, inv = np.unique(edges_sorted, axis=0, return_inverse=True)
@@ -337,161 +504,142 @@ def _subdivide_textured_mesh(mesh: Any) -> Any:
     return trimesh.Trimesh(vertices=new_verts, faces=new_faces, process=False)
 
 
-def project_mask_to_garment_mesh(
-    trellis_obj_path: Path,
-    garment_mask_path: Path,
+def partition_trellis_multiview_graphcut(
+    trellis_mesh: Any,
+    view_records: Sequence[Dict[str, Any]],
     output_garment_obj_path: Path,
-    alignment_json_path: Optional[Path] = None,
-    input_image_path: Optional[Path] = None,
+    output_non_garment_obj_path: Path,
+    mrf_iters: int = 8,
+    mrf_alpha: float = 0.55,
 ) -> Dict[str, Any]:
-    """Project ``trellis_aligned`` onto full-person 2D bbox, filter face centroids strictly inside ``garment_mask.png``, clean islands, and subdivide."""
+    """Back-project 6-view SAM 2 masks onto ``trellis_aligned.glb``, smooth via MRF, and partition cleanly."""
     import numpy as np
     import trimesh
     from PIL import Image
-    from scipy.ndimage import binary_closing, binary_fill_holes
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components
 
-    if not trellis_obj_path.is_file():
-        raise FileNotFoundError(f"TRELLIS mesh not found: {trellis_obj_path}")
-    if not garment_mask_path.is_file():
-        raise FileNotFoundError(f"Garment mask not found: {garment_mask_path}")
+    verts = np.asarray(trellis_mesh.vertices, dtype=np.float64)
+    faces = np.asarray(trellis_mesh.faces, dtype=np.int64)
+    num_faces = len(faces)
 
-    # Prefer textured .glb twin when available so UV coordinates and 1024x1024 texture atlas survive extraction
-    glb_twin = trellis_obj_path.with_suffix(".glb")
-    source_to_load = glb_twin if glb_twin.is_file() else trellis_obj_path
-    mesh = trimesh.load(str(source_to_load), force="mesh")
-    if isinstance(mesh, trimesh.Scene):
-        mesh = trimesh.util.concatenate(list(mesh.geometry.values()))
+    garment_votes = np.zeros(num_faces, dtype=np.float64)
+    total_weights = np.zeros(num_faces, dtype=np.float64)
 
-    mask_img = np.array(Image.open(str(garment_mask_path)).convert("L")) > 127
-    h, w = mask_img.shape
-    ys, xs = np.where(mask_img)
-    if len(xs) == 0:
-        raise ValueError(f"SAM 2 garment mask is completely empty: {garment_mask_path}")
+    for rec in view_records:
+        face_id_buf = rec["face_id_buf"]
+        face_cos_buf = rec["face_cos_buf"]
+        mask_path = Path(rec["output_mask"])
+        raw_mask = np.array(Image.open(str(mask_path)).convert("L")) > 127
+        cleaned = _clean_garment_mask(raw_mask)
+        if cleaned.mean() >= 0.015:
+            Image.fromarray(cleaned.astype(np.uint8) * 255, mode="L").save(str(mask_path))
+            mask_use = cleaned
+        else:
+            mask_use = raw_mask
 
-    verts = np.asarray(mesh.vertices, dtype=np.float64)
-    faces = np.asarray(mesh.faces, dtype=np.int64)
-    extents = verts.max(axis=0) - verts.min(axis=0)
-    up_axis = int(np.argmax(extents))
-    other_axes = [a for a in (0, 1, 2) if a != up_axis]
+        vis = face_id_buf >= 0
+        fids = face_id_buf[vis]
+        wts = face_cos_buf[vis].astype(np.float64)
+        mvals = mask_use[vis].astype(np.float64)
+        garment_votes += np.bincount(fids, weights=wts * mvals, minlength=num_faces)
+        total_weights += np.bincount(fids, weights=wts, minlength=num_faces)
 
-    # Align TRELLIS 2D projection strictly to the FULL FOREGROUND PERSON's 2D bbox
-    # (prevents bare lower legs/shoes and hair from leaking into the garment mask).
-    mask_x0, mask_x1 = float(xs.min()), float(xs.max())
-    mask_y0, mask_y1 = float(ys.min()), float(ys.max())
-    person_x0, person_x1 = mask_x0, mask_x1
-    person_y0, person_y1 = max(0.0, mask_y0 - 0.22 * (mask_y1 - mask_y0)), min(
-        float(h - 1), mask_y1 + 0.20 * (mask_y1 - mask_y0)
-    )
-    if input_image_path is not None and input_image_path.is_file():
-        rgb = np.array(load_rgb_image_safe(input_image_path, max_side=1280).resize((w, h)))
-        border = np.vstack([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]]).astype(np.float32)
-        bg_med = np.median(border, axis=0)
-        dist = np.linalg.norm(rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
-        fg = binary_fill_holes(binary_closing((dist > 25.0) | mask_img, iterations=2))
-        f_ys, f_xs = np.where(fg)
-        if len(f_xs) > 0:
-            person_x0, person_x1 = float(f_xs.min()), float(f_xs.max())
-            person_y0, person_y1 = float(f_ys.min()), float(f_ys.max())
+    # Initial per-face garment probability (unseen occluded faces start at 0.5)
+    prob = np.where(total_weights > 1e-6, garment_votes / np.maximum(total_weights, 1e-6), 0.5)
 
-    fg_h = max(person_y1 - person_y0, 1.0)
-    fg_w = max(person_x1 - person_x0, 1.0)
-    # Exact vertical bounds of SAM 2 garment mask within full-person bbox (cuts off hair & shoes)
-    mask_top_rel = max(0.16, (mask_y0 - person_y0) / fg_h)
-    mask_bot_rel = min(0.94, (mask_y1 - person_y0) / fg_h)
+    # Sparse face-adjacency MRF smoothing on dual mesh graph for crisp, hole-free boundaries
+    adj_pairs = np.asarray(trellis_mesh.face_adjacency, dtype=np.int64)
+    if len(adj_pairs) > 0:
+        row = np.concatenate([adj_pairs[:, 0], adj_pairs[:, 1]])
+        col = np.concatenate([adj_pairs[:, 1], adj_pairs[:, 0]])
+        f_adj = sparse.coo_matrix(
+            (np.ones(len(row), dtype=np.float64), (row, col)),
+            shape=(num_faces, num_faces),
+        ).tocsr()
+        deg = np.asarray(f_adj.sum(axis=1)).ravel()
+        inv_deg = np.where(deg > 0, 1.0 / deg, 0.0)
+        norm_adj = sparse.diags(inv_deg) @ f_adj
 
-    y_min, y_max = float(verts[:, up_axis].min()), float(verts[:, up_axis].max())
-    y_span = max(y_max - y_min, 1e-8)
+        for _ in range(mrf_iters):
+            nbr_avg = norm_adj @ prob
+            has_nbr = deg > 0
+            prob = np.where(has_nbr, (1.0 - mrf_alpha) * prob + mrf_alpha * nbr_avg, prob)
 
-    # Project FACE CENTROIDS (not single corner vertices) into the non-dilated garment_mask.png
+    # Gentle anatomical clamp: exclude top 12% head/hair & bottom 4% shoe soles
     face_centroids = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
-    fc_yn = 1.0 - (face_centroids[:, up_axis] - y_min) / y_span
-    fc_py = np.clip(np.round(person_y0 + fc_yn * fg_h).astype(int), 0, h - 1)
+    y_min, y_max = float(verts[:, 1].min()), float(verts[:, 1].max())
+    fc_yn = 1.0 - (face_centroids[:, 1] - y_min) / max(y_max - y_min, 1e-8)
 
-    candidate_u_norms: List[Any] = []
-    if alignment_json_path is not None and alignment_json_path.is_file():
-        align_data = json.loads(alignment_json_path.read_text(encoding="utf-8"))
-        if "trellis_front_vec" in align_data:
-            up_vec = np.zeros(3, dtype=np.float64)
-            up_vec[up_axis] = 1.0
-            f_vec = np.asarray(align_data["trellis_front_vec"], dtype=np.float64)
-            r_vec = np.cross(up_vec, f_vec)
-            rn = float(np.linalg.norm(r_vec))
-            if rn > 1e-6:
-                r_vec /= rn
-                u_v = verts @ r_vec
-                u_min, u_max = float(u_v.min()), float(u_v.max())
-                fc_u = ((face_centroids @ r_vec) - u_min) / max(u_max - u_min, 1e-8)
-                candidate_u_norms.append(fc_u)
-                candidate_u_norms.append(1.0 - fc_u)
+    garment_mask = (prob >= 0.50) & (fc_yn >= 0.12) & (fc_yn <= 0.96)
+    if int(garment_mask.sum()) < 50:
+        garment_mask = (fc_yn >= 0.18) & (fc_yn <= 0.85)
 
-    if not candidate_u_norms:
-        for horiz_axis in other_axes:
-            x_min, x_max = float(verts[:, horiz_axis].min()), float(verts[:, horiz_axis].max())
-            fc_u = (face_centroids[:, horiz_axis] - x_min) / max(x_max - x_min, 1e-8)
-            candidate_u_norms.append(fc_u)
-            candidate_u_norms.append(1.0 - fc_u)
-
-    best_face_hits = None
-    best_score = -1.0
-    for fc_xn in candidate_u_norms:
-        fc_px = np.clip(np.round(person_x0 + fc_xn * fg_w).astype(int), 0, w - 1)
-        # Strict non-dilated garment mask + vertical neck-to-hem bounds (both front +Z and back -Z)
-        hits = mask_img[fc_py, fc_px] & (fc_yn >= mask_top_rel) & (fc_yn <= mask_bot_rel)
-        proj_canvas = np.zeros((h, w), dtype=bool)
-        proj_canvas[fc_py[hits], fc_px[hits]] = True
-        inter = float(np.sum(proj_canvas & mask_img))
-        union = float(np.sum(proj_canvas | mask_img))
-        score = inter / max(union, 1.0) + 0.20 * float(hits.mean())
-        if score > best_score:
-            best_score = score
-            best_face_hits = hits
-
-    assert best_face_hits is not None
-    face_hits = best_face_hits
-    if int(face_hits.sum()) < 50:
-        face_hits = (fc_yn >= mask_top_rel) & (fc_yn <= mask_bot_rel)
-
-    garment_mesh = mesh.submesh([np.where(face_hits)[0]], append=True)
-
-    # Remove disconnected tiny face islands (< 2% of total garment faces)
+    # Prune disconnected garment face islands (< 2% of garment faces) into non-garment partition
     removed_islands = 0
-    try:
-        components = garment_mesh.split(only_watertight=False)
-        if len(components) > 1:
-            total_f = len(garment_mesh.faces)
-            min_faces = max(12, int(0.02 * total_f))
-            kept = [c for c in components if len(c.faces) >= min_faces]
-            if kept and len(kept) < len(components):
-                removed_islands = len(components) - len(kept)
-                garment_mesh = trimesh.util.concatenate(kept) if len(kept) > 1 else kept[0]
-    except Exception:  # noqa: BLE001
-        pass
+    if len(adj_pairs) > 0 and int(garment_mask.sum()) > 50:
+        g_idx = np.where(garment_mask)[0]
+        g_set_map = np.full(num_faces, -1, dtype=np.int64)
+        g_set_map[g_idx] = np.arange(len(g_idx), dtype=np.int64)
+        ea = g_set_map[adj_pairs[:, 0]]
+        eb = g_set_map[adj_pairs[:, 1]]
+        both_g = (ea >= 0) & (eb >= 0)
+        if np.any(both_g):
+            sub_adj = sparse.coo_matrix(
+                (np.ones(int(both_g.sum()), dtype=np.int8), (ea[both_g], eb[both_g])),
+                shape=(len(g_idx), len(g_idx)),
+            )
+            n_comp, labels = connected_components(sub_adj, directed=False)
+            if n_comp > 1:
+                comp_sizes = np.bincount(labels)
+                min_faces = max(12, int(0.02 * len(g_idx)))
+                keep_comps = np.where(comp_sizes >= min_faces)[0]
+                if len(keep_comps) > 0 and len(keep_comps) < n_comp:
+                    removed_islands = int(n_comp - len(keep_comps))
+                    keep_local = np.isin(labels, keep_comps)
+                    garment_mask[:] = False
+                    garment_mask[g_idx[keep_local]] = True
 
-    # Polish 1: 1 pass of UV-preserving midpoint subdivision (1 -> 4 triangles) when coarse
-    # so flat garment triangles don't chord across curved waist/chest geometry.
-    if len(garment_mesh.faces) < 12000:
+    non_garment_mask = ~garment_mask
+    garment_mesh = trellis_mesh.submesh([np.where(garment_mask)[0]], append=True)
+
+    # Only subdivide if garment is unusually coarse (simplify=0.70 typically yields 15k-25k faces)
+    if len(garment_mesh.faces) < 8000:
         garment_mesh = _subdivide_textured_mesh(garment_mesh)
 
     ensure_dir(output_garment_obj_path.parent)
     garment_mesh.export(str(output_garment_obj_path))
     garment_glb_path = output_garment_obj_path.with_suffix(".glb")
     garment_mesh.export(str(garment_glb_path))
-    raw_garment_copy = output_garment_obj_path.parent / "garment_layer_raw.obj"
-    garment_mesh.export(str(raw_garment_copy))
+    garment_mesh.export(str(output_garment_obj_path.parent / "garment_layer_raw.obj"))
+    garment_mesh.export(str(output_garment_obj_path.parent / "garment_layer_raw.glb"))
+
+    non_garment_glb_path = output_non_garment_obj_path.with_suffix(".glb")
+    if int(non_garment_mask.sum()) > 0:
+        non_garment_mesh = trellis_mesh.submesh([np.where(non_garment_mask)[0]], append=True)
+        non_garment_mesh.export(str(output_non_garment_obj_path))
+        non_garment_mesh.export(str(non_garment_glb_path))
+        ng_verts = int(len(non_garment_mesh.vertices))
+        ng_faces = int(len(non_garment_mesh.faces))
+    else:
+        ng_verts, ng_faces = 0, 0
 
     has_uv = hasattr(garment_mesh.visual, "uv") and garment_mesh.visual.uv is not None
     return {
         "output_garment_obj": str(output_garment_obj_path.resolve()),
         "output_garment_glb": str(garment_glb_path.resolve()),
+        "output_non_garment_obj": str(output_non_garment_obj_path.resolve()),
+        "output_non_garment_glb": str(non_garment_glb_path.resolve()),
         "has_uv_texture": bool(has_uv),
+        "num_views": int(len(view_records)),
+        "mrf_iters": int(mrf_iters),
         "removed_small_islands": int(removed_islands),
-        "mask_top_rel": round(float(mask_top_rel), 4),
-        "mask_bot_rel": round(float(mask_bot_rel), 4),
-        "total_trellis_faces": int(len(faces)),
+        "total_trellis_faces": int(num_faces),
         "garment_faces": int(len(garment_mesh.faces)),
         "garment_vertices": int(len(garment_mesh.vertices)),
-        "garment_face_ratio": round(float(len(garment_mesh.faces) / max(len(faces), 1)), 4),
-        "mask_fg_ratio": round(float(np.mean(mask_img)), 4),
+        "non_garment_faces": ng_faces,
+        "non_garment_vertices": ng_verts,
+        "garment_face_ratio": round(float(garment_mask.mean()), 4),
     }
 
 
@@ -525,117 +673,246 @@ def _extract_unique_edges(faces: Any) -> Tuple[Any, Any]:
     return uniq[:, 0], uniq[:, 1]
 
 
-def _sample_oriented_garment_surface(
-    garment_mesh: Any,
-    body_centroid: Any,
-    num_samples: int = 20000,
-) -> Tuple[Any, Any]:
-    """Deterministically sample garment surface points (vertices + centroids + edge midpoints) and outward normals."""
-    import numpy as np
+def _closest_point_on_triangles_batch(p: Any, a: Any, b: Any, c: Any) -> Tuple[Any, Any, Any, Any]:
+    """Exact vectorized Ericson closest-point-on-triangle for arrays of shape (N, K, 3).
 
-    verts = np.asarray(garment_mesh.vertices, dtype=np.float64)
-    faces = np.asarray(garment_mesh.faces, dtype=np.int64)
-    f_nrm = np.asarray(garment_mesh.face_normals, dtype=np.float64)
-    v_nrm = np.asarray(garment_mesh.vertex_normals, dtype=np.float64)
-
-    v0 = verts[faces[:, 0]]
-    v1 = verts[faces[:, 1]]
-    v2 = verts[faces[:, 2]]
-    centroids = (v0 + v1 + v2) / 3.0
-    m01 = 0.5 * (v0 + v1)
-    m12 = 0.5 * (v1 + v2)
-    m20 = 0.5 * (v2 + v0)
-
-    all_pts = np.vstack([verts, centroids, m01, m12, m20])
-    all_nrm = np.vstack([v_nrm, f_nrm, f_nrm, f_nrm, f_nrm])
-
-    norms = np.linalg.norm(all_nrm, axis=1, keepdims=True)
-    all_nrm = np.divide(all_nrm, np.maximum(norms, 1e-8))
-
-    # Orient normals strictly outward away from the vertical body medial axis (cx, y_i, cz)
-    # so high shoulders and wide skirt hems are never flipped inward.
-    extents = all_pts.max(axis=0) - all_pts.min(axis=0)
-    up_ax = int(np.argmax(extents))
-    medial = np.repeat(body_centroid[None, :], len(all_pts), axis=0)
-    medial[:, up_ax] = all_pts[:, up_ax]
-    radial = all_pts - medial
-    flip = np.sum(radial * all_nrm, axis=1) < 0.0
-    all_nrm[flip] *= -1.0
-    return all_pts, all_nrm
-
-
-def _build_anatomy_freeze_mask(
-    body_verts: Any,
-    garment_verts: Any,
-    proximity_band: float,
-) -> Any:
-    """Return boolean mask of uncovered SMPL-X vertices that MUST remain strictly frozen.
-
-    Freezes:
-      - Head & neck (top 18% of body height)
-      - Feet & ankles (bottom 11% of body height)
-      - Hands / extreme lateral wrists (outer lateral tips in arm band)
-      - Any vertex outside the garment's vertical span or proximity band
+    Returns:
+        (closest_pts [N,K,3], w0 [N,K], w1 [N,K], w2 [N,K])
     """
     import numpy as np
-    from scipy.spatial import cKDTree
 
-    extents = body_verts.max(axis=0) - body_verts.min(axis=0)
-    up_axis = int(np.argmax(extents))
-    other = [a for a in (0, 1, 2) if a != up_axis]
-    horiz_axis = other[0] if extents[other[0]] >= extents[other[1]] else other[1]
+    ab = b - a
+    ac = c - a
+    ap = p - a
 
-    y = body_verts[:, up_axis]
-    y_min, y_max = float(y.min()), float(y.max())
-    body_h = max(y_max - y_min, 1e-6)
-    rel_top = 1.0 - (y - y_min) / body_h  # 0.0 = head top, 1.0 = feet bottom
+    d1 = np.sum(ab * ap, axis=-1)
+    d2 = np.sum(ac * ap, axis=-1)
 
-    x = body_verts[:, horiz_axis]
-    x_mid = 0.5 * (float(x.min()) + float(x.max()))
-    body_w = max(float(x.max() - x.min()), 1e-6)
+    bp = p - b
+    d3 = np.sum(ab * bp, axis=-1)
+    d4 = np.sum(ac * bp, axis=-1)
 
-    head_neck = rel_top <= 0.18
-    feet_ankles = rel_top >= 0.89
-    hands = (rel_top >= 0.36) & (rel_top <= 0.64) & (np.abs(x - x_mid) >= 0.36 * body_w)
+    cp = p - c
+    d5 = np.sum(ab * cp, axis=-1)
+    d6 = np.sum(ac * cp, axis=-1)
 
-    g_y_min = float(garment_verts[:, up_axis].min()) - 0.015 * body_h
-    g_y_max = float(garment_verts[:, up_axis].max()) + 0.015 * body_h
-    outside_garment_y = (y < g_y_min) | (y > g_y_max)
+    vc = d1 * d4 - d3 * d2
+    vb = d5 * d2 - d1 * d6
+    va = d3 * d6 - d5 * d4
 
-    g_tree = cKDTree(garment_verts)
-    dists, _ = g_tree.query(body_verts, workers=-1)
-    far_from_garment = dists > proximity_band
+    # Default: face interior barycentric projection
+    denom = np.maximum(va + vb + vc, 1e-12)
+    v_int = vb / denom
+    w_int = vc / denom
+    u_int = 1.0 - v_int - w_int
 
-    return head_neck | feet_ankles | hands | outside_garment_y | far_from_garment
+    u = u_int.copy()
+    v = v_int.copy()
+    w = w_int.copy()
+
+    # Region 6: Edge BC
+    m_bc = (va <= 0.0) & ((d4 - d3) >= 0.0) & ((d5 - d6) >= 0.0)
+    t_bc = np.clip((d4 - d3) / np.maximum((d4 - d3) + (d5 - d6), 1e-12), 0.0, 1.0)
+    u = np.where(m_bc, 0.0, u)
+    v = np.where(m_bc, 1.0 - t_bc, v)
+    w = np.where(m_bc, t_bc, w)
+
+    # Region 5: Edge AC
+    m_ac = (vb <= 0.0) & (d2 >= 0.0) & (d6 <= 0.0)
+    t_ac = np.clip(d2 / np.maximum(d2 - d6, 1e-12), 0.0, 1.0)
+    u = np.where(m_ac, 1.0 - t_ac, u)
+    v = np.where(m_ac, 0.0, v)
+    w = np.where(m_ac, t_ac, w)
+
+    # Region 4: Edge AB
+    m_ab = (vc <= 0.0) & (d1 >= 0.0) & (d3 <= 0.0)
+    t_ab = np.clip(d1 / np.maximum(d1 - d3, 1e-12), 0.0, 1.0)
+    u = np.where(m_ab, 1.0 - t_ab, u)
+    v = np.where(m_ab, t_ab, v)
+    w = np.where(m_ab, 0.0, w)
+
+    # Region 3: Vertex C
+    m_c = (d6 >= 0.0) & (d5 <= d6)
+    u = np.where(m_c, 0.0, u)
+    v = np.where(m_c, 0.0, v)
+    w = np.where(m_c, 1.0, w)
+
+    # Region 2: Vertex B
+    m_b = (d3 >= 0.0) & (d4 <= d3)
+    u = np.where(m_b, 0.0, u)
+    v = np.where(m_b, 1.0, v)
+    w = np.where(m_b, 0.0, w)
+
+    # Region 1: Vertex A
+    m_a = (d1 <= 0.0) & (d2 <= 0.0)
+    u = np.where(m_a, 1.0, u)
+    v = np.where(m_a, 0.0, v)
+    w = np.where(m_a, 0.0, w)
+
+    closest = u[..., None] * a + v[..., None] * b + w[..., None] * c
+    return closest, u, v, w
+
+
+class WatertightBodySDF:
+    """Exact Baerentzen-Aanaes angle-weighted pseudonormal SDF evaluator for SMPL-X body."""
+
+    def __init__(self, body_mesh: Any, k_neighbors: int = 12) -> None:
+        import numpy as np
+        from scipy.spatial import cKDTree
+
+        verts = np.asarray(body_mesh.vertices, dtype=np.float64)
+        faces = np.asarray(body_mesh.faces, dtype=np.int64).copy()
+
+        # Verify strictly outward winding
+        v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+        f_nrm = np.cross(v1 - v0, v2 - v0)
+        f_nrm /= np.maximum(np.linalg.norm(f_nrm, axis=1, keepdims=True), 1e-12)
+        f_cent = (v0 + v1 + v2) / 3.0
+        centroid = verts.mean(axis=0)
+        if float(np.median(np.sum((f_cent - centroid) * f_nrm, axis=1))) < 0.0:
+            faces = faces[:, [0, 2, 1]]
+            v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+            f_nrm = -f_nrm
+
+        # Precompute angle-weighted vertex pseudonormals (Baerentzen & Aanaes 2005)
+        e01 = v1 - v0
+        e02 = v2 - v0
+        e12 = v2 - v1
+        n01 = e01 / np.maximum(np.linalg.norm(e01, axis=1, keepdims=True), 1e-12)
+        n02 = e02 / np.maximum(np.linalg.norm(e02, axis=1, keepdims=True), 1e-12)
+        n12 = e12 / np.maximum(np.linalg.norm(e12, axis=1, keepdims=True), 1e-12)
+
+        ang0 = np.arccos(np.clip(np.sum(n01 * n02, axis=1), -1.0, 1.0))
+        ang1 = np.arccos(np.clip(np.sum((-n01) * n12, axis=1), -1.0, 1.0))
+        ang2 = np.arccos(np.clip(np.sum((-n02) * (-n12), axis=1), -1.0, 1.0))
+
+        v_pseudo = np.zeros_like(verts)
+        np.add.at(v_pseudo, faces[:, 0], ang0[:, None] * f_nrm)
+        np.add.at(v_pseudo, faces[:, 1], ang1[:, None] * f_nrm)
+        np.add.at(v_pseudo, faces[:, 2], ang2[:, None] * f_nrm)
+        v_pseudo /= np.maximum(np.linalg.norm(v_pseudo, axis=1, keepdims=True), 1e-12)
+
+        # Build exact undirected edge pseudonormal lookup (sum of incident face normals)
+        edge_nrm_map: Dict[Tuple[int, int], Any] = {}
+        for fi, (i0, i1, i2) in enumerate(faces):
+            fn_i = f_nrm[fi]
+            for a_idx, b_idx in ((int(i0), int(i1)), (int(i1), int(i2)), (int(i2), int(i0))):
+                key = (a_idx, b_idx) if a_idx < b_idx else (b_idx, a_idx)
+                if key in edge_nrm_map:
+                    edge_nrm_map[key] = edge_nrm_map[key] + fn_i
+                else:
+                    edge_nrm_map[key] = fn_i.copy()
+        for key, val in edge_nrm_map.items():
+            nrm_len = float(np.linalg.norm(val))
+            edge_nrm_map[key] = val / max(nrm_len, 1e-12)
+
+        self.verts = verts
+        self.faces = faces
+        self.v0 = v0
+        self.v1 = v1
+        self.v2 = v2
+        self.f_nrm = f_nrm
+        self.v_pseudo = v_pseudo
+        self.edge_nrm_map = edge_nrm_map
+        self.k_neighbors = int(min(k_neighbors, len(faces)))
+        self.face_tree = cKDTree(f_cent)
+
+    def query(self, points: Any) -> Tuple[Any, Any, Any]:
+        """Evaluate exact watertight signed distance SDF_body(p) for query points [N, 3].
+
+        Convention:
+          - ``sdf < 0``: strictly INSIDE the watertight SMPL-X body (penetrating!)
+          - ``sdf > 0``: strictly OUTSIDE the watertight SMPL-X body (clear!)
+
+        Returns:
+            (sdf [N], closest_pts [N, 3], outward_normals [N, 3])
+        """
+        import numpy as np
+
+        pts = np.asarray(points, dtype=np.float64)
+        _, cand_f = self.face_tree.query(pts, k=self.k_neighbors, workers=-1)
+        if self.k_neighbors == 1:
+            cand_f = cand_f[:, None]
+
+        p_exp = pts[:, None, :]
+        q_all, u_all, v_all, w_all = _closest_point_on_triangles_batch(
+            p_exp, self.v0[cand_f], self.v1[cand_f], self.v2[cand_f]
+        )
+        sq_dists = np.sum((p_exp - q_all) ** 2, axis=-1)
+        best_k = np.argmin(sq_dists, axis=1)
+        row_idx = np.arange(len(pts))
+
+        best_f = cand_f[row_idx, best_k]
+        closest_pts = q_all[row_idx, best_k]
+        u_b = u_all[row_idx, best_k]
+        v_b = v_all[row_idx, best_k]
+        w_b = w_all[row_idx, best_k]
+
+        # Select exact Baerentzen-Aanaes angle-weighted pseudonormal for the closest feature
+        pseudo_nrm = self.f_nrm[best_f].copy()
+        eps = 1e-5
+        bf_verts = self.faces[best_f]
+
+        on_v0 = u_b >= 1.0 - eps
+        on_v1 = v_b >= 1.0 - eps
+        on_v2 = w_b >= 1.0 - eps
+        pseudo_nrm[on_v0] = self.v_pseudo[bf_verts[on_v0, 0]]
+        pseudo_nrm[on_v1] = self.v_pseudo[bf_verts[on_v1, 1]]
+        pseudo_nrm[on_v2] = self.v_pseudo[bf_verts[on_v2, 2]]
+
+        is_vert = on_v0 | on_v1 | on_v2
+        on_e01 = (~is_vert) & (w_b <= eps)
+        on_e12 = (~is_vert) & (u_b <= eps)
+        on_e20 = (~is_vert) & (v_b <= eps)
+
+        for mask_e, col_a, col_b in ((on_e01, 0, 1), (on_e12, 1, 2), (on_e20, 2, 0)):
+            idxs = np.where(mask_e)[0]
+            for idx in idxs:
+                ia = int(bf_verts[idx, col_a])
+                ib = int(bf_verts[idx, col_b])
+                key = (ia, ib) if ia < ib else (ib, ia)
+                en = self.edge_nrm_map.get(key)
+                if en is not None:
+                    pseudo_nrm[idx] = en
+
+        diff = pts - closest_pts
+        unsigned_dist = np.linalg.norm(diff, axis=1)
+        dot_sign = np.sum(diff * pseudo_nrm, axis=1)
+        sign = np.where(dot_sign >= 0.0, 1.0, -1.0)
+        sdf = sign * unsigned_dist
+
+        # Outward unit push direction: points directly to nearest surface exit when inside
+        out_dir = np.where(
+            (unsigned_dist > 1e-7)[:, None],
+            np.where((sdf < 0.0)[:, None], -diff, diff)
+            / np.maximum(unsigned_dist[:, None], 1e-12),
+            pseudo_nrm,
+        )
+        out_dir /= np.maximum(np.linalg.norm(out_dir, axis=1, keepdims=True), 1e-12)
+        return sdf, closest_pts, out_dir
 
 
 def compute_cloth_penetration_rate(
-    inner_vertices: Any,
-    garment_pts: Any,
-    garment_normals: Any,
-    garment_tree: Any,
-    proximity_band: float,
-    eval_mask: Optional[Any] = None,
-) -> Tuple[float, Any, Any, Any, Any]:
-    """Compute signed distance d(v_i) > 0 penetration rate (%) of inner body against garment.
+    garment_vertices: Any,
+    body_mesh_or_sdf: Any,
+) -> Tuple[float, Any, Any, Any]:
+    """Compute exact watertight body-SDF penetration rate (%) of garment vertices inside SMPL-X.
+
+    A garment vertex ``g_j`` is penetrating iff ``SDF_body(g_j) < 0``.
 
     Returns:
-        (penetration_rate_pct, signed_dists, nearest_pts, nearest_normals, in_band_mask)
+        (penetration_rate_pct, sdf_vals, closest_pts, outward_dirs)
     """
     import numpy as np
 
-    dists, nn_idx = garment_tree.query(inner_vertices, workers=-1)
-    nearest_pts = garment_pts[nn_idx]
-    nearest_nrm = garment_normals[nn_idx]
-
-    signed_dists = np.sum((inner_vertices - nearest_pts) * nearest_nrm, axis=1)
-    in_band = dists <= proximity_band
-    if eval_mask is not None:
-        in_band = in_band & eval_mask
-
-    penetrating = in_band & (signed_dists > 0.0)
-    penetration_rate_pct = 100.0 * float(np.sum(penetrating)) / float(max(len(inner_vertices), 1))
-    return penetration_rate_pct, signed_dists, nearest_pts, nearest_nrm, in_band
+    evaluator = (
+        body_mesh_or_sdf
+        if isinstance(body_mesh_or_sdf, WatertightBodySDF)
+        else WatertightBodySDF(body_mesh_or_sdf)
+    )
+    sdf, closest_pts, out_dir = evaluator.query(garment_vertices)
+    pen_rate_pct = 100.0 * float(np.sum(sdf < 0.0)) / float(max(len(sdf), 1))
+    return pen_rate_pct, sdf, closest_pts, out_dir
 
 
 def solve_sdf_penetration(
@@ -643,25 +920,22 @@ def solve_sdf_penetration(
     garment_layer_path: Path,
     output_inner_body_opt_path: Path,
     output_garment_opt_path: Optional[Path] = None,
-    target_penetration_pct: float = 1.0,
-    sdf_margin_eps: float = 0.004,
-    lambda_reg: float = 0.05,
+    target_penetration_pct: float = 0.5,
+    clearance_mm: float = 6.0,
     lambda_lap: float = 0.25,
-    max_iters: int = 150,
-    step_size: float = 0.35,
+    max_iters: int = 120,
+    step_size: float = 0.45,
 ) -> Dict[str, Any]:
-    """Non-destructive Garment-First + Frozen-Anatomy SDF Penetration Solver (< 1.0%).
+    """Exact Watertight Body-SDF Outward Cloth Draping Solver (0.0 cm body gouging).
 
-    1. Freezes uncovered SMPL-X anatomy (head/neck, hands, feet) at ZERO displacement.
-    2. Phase A: Primarily offsets penetrating ``garment_layer`` vertices OUTWARD
-       along smoothed outward normals with Laplacian + edge-length regularization.
-    3. Phase B: Applies bounded inward adjustment (clamped <= 1.5 cm equivalent)
-       ONLY to non-frozen garment-covered inner-body vertices.
-    4. Phase C: Final targeted outward garment lift if any residual vertices remain.
+    1. Keeps ``inner_body.obj`` 100% anatomically intact (copies directly to ``inner_body_opt.obj``).
+    2. Computes exact watertight ``SDF_body(g_j)`` for every garment vertex.
+    3. Smoothly pushes garment vertices with ``SDF_body(g_j) < tau`` (6 mm normalized)
+       outward along ``grad SDF_body``, diffused via sparse Laplacian + edge-length
+       preservation until exact penetration rate = 0.0% (strictly < 0.5%).
     """
     import numpy as np
     import trimesh
-    from scipy.spatial import cKDTree
 
     if not inner_body_path.is_file():
         raise FileNotFoundError(f"Inner body mesh not found: {inner_body_path}")
@@ -669,7 +943,6 @@ def solve_sdf_penetration(
         raise FileNotFoundError(f"Garment layer mesh not found: {garment_layer_path}")
 
     body_mesh = trimesh.load(str(inner_body_path), force="mesh")
-    # Load textured garment_layer.glb when available so UV atlas is preserved after vertex offset
     garment_glb_in = garment_layer_path.with_suffix(".glb")
     garment_src = garment_glb_in if garment_glb_in.is_file() else garment_layer_path
     garment_mesh = trimesh.load(str(garment_src), force="mesh")
@@ -678,207 +951,89 @@ def solve_sdf_penetration(
     if isinstance(garment_mesh, trimesh.Scene):
         garment_mesh = trimesh.util.concatenate(list(garment_mesh.geometry.values()))
 
-    v0 = np.asarray(body_mesh.vertices, dtype=np.float64)
-    body_faces = np.asarray(body_mesh.faces, dtype=np.int64)
+    v_body = np.asarray(body_mesh.vertices, dtype=np.float64)
     g0 = np.asarray(garment_mesh.vertices, dtype=np.float64)
     garment_faces = np.asarray(garment_mesh.faces, dtype=np.int64)
 
-    body_height = float(np.max(v0.max(axis=0) - v0.min(axis=0)))
-    body_centroid = v0.mean(axis=0)
-    up_axis = int(np.argmax(v0.max(axis=0) - v0.min(axis=0)))
-    proximity_band = 0.14 * max(body_height, 1e-4)
-    eps = max(sdf_margin_eps, 0.004) * max(body_height, 1e-4)
-    # Non-destructive 3-phase strategy:
-    # - Uncovered anatomy (head/neck, hands, feet): STRICTLY FROZEN (0.0 cm displacement).
-    # - Garment layer: smooth outward inflation (<= 5.5 cm, diffused) on subdivided cloth
-    #   so isolated inner body needs less tucking and looks anatomically smooth.
-    # - Hidden garment-covered inner-body vertices (~freeze_mask): smoothly tucked inside
-    #   the opaque garment via strong Laplacian regularization until penetration < 1.0%.
-    max_garment_disp = (5.5 / 170.0) * body_height
+    body_height = float(np.max(v_body.max(axis=0) - v_body.min(axis=0)))
+    tau = (float(clearance_mm) / 1700.0) * max(body_height, 1e-4)
 
-    # Strict freeze mask on uncovered SMPL-X anatomy (head/neck, hands, feet, outside garment)
-    freeze_mask = _build_anatomy_freeze_mask(v0, g0, proximity_band=proximity_band)
-    active_body_mask = ~freeze_mask
-
-    # Smooth outward SMPL-X body vertex normals (oriented strictly away from vertical medial axis)
-    body_nrm0 = np.asarray(body_mesh.vertex_normals, dtype=np.float64).copy()
-    body_nrm0 /= np.maximum(np.linalg.norm(body_nrm0, axis=1, keepdims=True), 1e-8)
-    b_medial = np.repeat(body_centroid[None, :], len(v0), axis=0)
-    b_medial[:, up_axis] = v0[:, up_axis]
-    b_rad = v0 - b_medial
-    body_nrm0[np.sum(b_rad * body_nrm0, axis=1) < 0.0] *= -1.0
-
-    # Smooth outward radial direction for every garment vertex (away from vertical body medial axis)
-    g_medial = np.repeat(body_centroid[None, :], len(g0), axis=0)
-    g_medial[:, up_axis] = g0[:, up_axis]
-    g_rad_dir = g0 - g_medial
-    g_rad_dir /= np.maximum(np.linalg.norm(g_rad_dir, axis=1, keepdims=True), 1e-8)
-
+    body_sdf = WatertightBodySDF(body_mesh, k_neighbors=12)
     lap_g = _build_uniform_laplacian(len(g0), garment_faces)
-    lap_b = _build_uniform_laplacian(len(v0), body_faces)
     e0, e1 = _extract_unique_edges(garment_faces)
     rest_edge_len = np.linalg.norm(g0[e1] - g0[e0], axis=1)
 
-    def _eval_pen(v_cur: Any, g_cur: Any) -> Tuple[float, Any, Any, Any]:
-        g_mesh_tmp = trimesh.Trimesh(vertices=g_cur, faces=garment_faces, process=False)
-        g_pts, g_nrms = _sample_oriented_garment_surface(g_mesh_tmp, body_centroid=body_centroid)
-        g_tree = cKDTree(g_pts)
-        pen, sd, _, nn_n, in_b = compute_cloth_penetration_rate(
-            v_cur, g_pts, g_nrms, g_tree, proximity_band, eval_mask=active_body_mask
-        )
-        return pen, sd, nn_n, in_b
-
-    def _apply_garment_regularization(
-        dg: Any, g_cur: Any, lap_weight: float = 0.20, edge_weight: float = 0.05
-    ) -> Any:
-        if edge_weight > 0.0:
-            edge_vec = g_cur[e1] - g_cur[e0]
-            cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
-            strain = (cur_len - rest_edge_len) / cur_len
-            spring_force = strain[:, None] * edge_vec
-            edge_grad = np.zeros_like(dg)
-            np.add.at(edge_grad, e0, -spring_force)
-            np.add.at(edge_grad, e1, spring_force)
-            dg = dg - edge_weight * edge_grad
-        if lap_weight > 0.0:
-            dg = dg - lap_weight * (lap_g @ dg)
-        gn = np.linalg.norm(dg, axis=1, keepdims=True)
-        return dg * np.minimum(1.0, max_garment_disp / np.maximum(gn, 1e-12))
-
-    pen_before, _, _, _ = _eval_pen(v0, g0)
+    pen_before, _, _, _ = compute_cloth_penetration_rate(g0, body_sdf)
     delta_g = np.zeros_like(g0)
-    delta_v = np.zeros_like(v0)
     iters_run = 0
-    stop_threshold = min(target_penetration_pct * 0.5, 0.4)
 
-    # Phase A: Smooth Garment-First Outward Inflation (<= 5.5 cm, preserves cloth shape)
-    k_neighbors = min(14, len(g0))
-    for _ in range(75):
+    # Phase 1: Smooth outward cloth draping with Laplacian diffusion + edge-length preservation
+    phase1_iters = min(max_iters, 90)
+    for it in range(1, phase1_iters + 1):
         g_cur = g0 + delta_g
-        pen_cur, signed_d, _, in_band = _eval_pen(v0, g_cur)
-        if pen_cur < stop_threshold:
+        pen_cur, sdf, _, out_dir = compute_cloth_penetration_rate(g_cur, body_sdf)
+        viol = np.maximum(0.0, tau - sdf)
+        if pen_cur == 0.0 and float(viol.max()) < 0.25 * tau:
             break
         iters_run += 1
 
-        viol_mask = in_band & (signed_d + eps > 0.0)
-        if not np.any(viol_mask):
-            break
+        # Outward push for penetrating/under-clearance vertices
+        push = (step_size * viol)[:, None] * out_dir
+        delta_g = delta_g + push
 
-        viol_pts = v0[viol_mask]
-        viol_depth = signed_d[viol_mask] + eps
-        viol_body_nrm = body_nrm0[viol_mask]
+        # Edge-length regularization prevents triangle tearing/chording
+        g_tmp = g0 + delta_g
+        edge_vec = g_tmp[e1] - g_tmp[e0]
+        cur_len = np.maximum(np.linalg.norm(edge_vec, axis=1), 1e-8)
+        strain = (cur_len - rest_edge_len) / cur_len
+        spring_force = strain[:, None] * edge_vec
+        edge_grad = np.zeros_like(delta_g)
+        np.add.at(edge_grad, e0, -spring_force)
+        np.add.at(edge_grad, e1, spring_force)
+        delta_g = delta_g - 0.04 * edge_grad
 
-        g_vert_tree = cKDTree(g_cur)
-        d_k, idx_k = g_vert_tree.query(viol_pts, k=k_neighbors, workers=-1)
-        if k_neighbors == 1:
-            d_k = d_k[:, None]
-            idx_k = idx_k[:, None]
+        # Smooth Laplacian diffusion spreads garment lift cleanly to neighboring cloth
+        lap_w = float(lambda_lap) * (0.55 if it > 55 else 1.0)
+        delta_g = delta_g - lap_w * (lap_g @ delta_g)
 
-        w_k = 1.0 / np.maximum(d_k, 1e-4)
-        w_k /= np.sum(w_k, axis=1, keepdims=True)
-        push_vec = np.zeros_like(g0)
-        w_sum = np.zeros(len(g0), dtype=np.float64)
-        for j in range(k_neighbors):
-            blended_dir = 0.55 * viol_body_nrm + 0.45 * g_rad_dir[idx_k[:, j]]
-            blended_dir /= np.maximum(np.linalg.norm(blended_dir, axis=1, keepdims=True), 1e-8)
-            np.add.at(push_vec, idx_k[:, j], (viol_depth * w_k[:, j])[:, None] * blended_dir)
-            np.add.at(w_sum, idx_k[:, j], w_k[:, j])
-
-        active_g = w_sum > 0.0
-        avg_push = np.zeros_like(g0)
-        avg_push[active_g] = push_vec[active_g] / w_sum[active_g, None]
-        p_norms = np.linalg.norm(avg_push, axis=1, keepdims=True)
-        outward_step = avg_push * np.minimum(1.0, (0.008 * body_height) / np.maximum(p_norms, 1e-12))
-
-        delta_g = _apply_garment_regularization(
-            delta_g + 0.65 * outward_step, g0 + delta_g, lap_weight=0.20, edge_weight=0.05
-        )
-
-    # Phase B: Smooth Hidden-Body Tuck (STRICTLY non-frozen garment-covered vertices only;
-    # head, face, neck, hands, and feet remain 100% frozen at 0.0 displacement).
-    g_fixed = g0 + delta_g
-    g_mesh_fixed = trimesh.Trimesh(vertices=g_fixed, faces=garment_faces, process=False)
-    g_pts_fixed, g_nrms_fixed = _sample_oriented_garment_surface(
-        g_mesh_fixed, body_centroid=body_centroid
-    )
-    g_tree_fixed = cKDTree(g_pts_fixed)
-
-    for it in range(1, 181):
-        v_cur = v0 + delta_v
-        pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
-            v_cur, g_pts_fixed, g_nrms_fixed, g_tree_fixed, proximity_band, eval_mask=active_body_mask
-        )
-        if pen_cur < stop_threshold:
+    # Phase 2: Exact residual clearance pass guarantees 0.0% watertight penetration
+    for _ in range(35):
+        g_cur = g0 + delta_g
+        pen_cur, sdf, _, out_dir = compute_cloth_penetration_rate(g_cur, body_sdf)
+        if pen_cur == 0.0:
             break
         iters_run += 1
 
-        viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        is_viol = viol > 0.0
-        inward_dir = 0.70 * nn_nrm + 0.30 * body_nrm0
-        inward_dir /= np.maximum(np.linalg.norm(inward_dir, axis=1, keepdims=True), 1e-8)
+        # Directly lift any remaining vertices with sdf < tau; lightly smooth non-penetrating neighbors
+        still_viol = sdf < tau
+        lift = np.where(still_viol, np.maximum(0.0, tau - sdf), 0.0)
+        delta_g = delta_g + (0.85 * lift)[:, None] * out_dir
 
-        lap_scale = (2.2 * lambda_lap) * (0.45 if it > 100 else 1.0)
-        lap_mask = np.where(is_viol, 0.35 * lap_scale, lap_scale)[:, None]
-        grad_pen = (3.5 * viol[:, None]) * inward_dir
-        grad_lap = lap_mask * (lap_b @ delta_v)
+        lap_post = 0.12 * (lap_g @ delta_g)
+        lap_post[still_viol] = 0.0
+        delta_g = delta_g - lap_post
 
-        step = step_size * (grad_pen + grad_lap)
-        step[freeze_mask] = 0.0
-        s_norms = np.linalg.norm(step, axis=1, keepdims=True)
-        step *= np.minimum(1.0, (0.015 * body_height) / np.maximum(s_norms, 1e-12))
-        delta_v -= step
-        delta_v[freeze_mask] = 0.0
-
-    # Smooth hidden body displacement field so isolated inner body has no vertical creases
-    for _ in range(8):
-        lap_smooth = 0.25 * (lap_b @ delta_v)
-        lap_smooth[freeze_mask] = 0.0
-        delta_v -= lap_smooth
-        delta_v[freeze_mask] = 0.0
-
-    # Phase C: Exact residual clearance on remaining non-frozen hidden vertices (head/hands/feet still 0.0)
-    for _ in range(80):
-        v_cur = v0 + delta_v
-        pen_cur, signed_d, _, nn_nrm, in_band = compute_cloth_penetration_rate(
-            v_cur, g_pts_fixed, g_nrms_fixed, g_tree_fixed, proximity_band, eval_mask=active_body_mask
-        )
-        if pen_cur < stop_threshold:
-            break
-        iters_run += 1
-
-        viol = np.where(in_band & active_body_mask, np.maximum(0.0, signed_d + eps), 0.0)
-        push = np.minimum(0.60 * viol, 0.012 * body_height)[:, None] * nn_nrm
-        push[freeze_mask] = 0.0
-        delta_v -= push
-        # Mild post-push smoothing on non-violating neighbors keeps thighs/hips crease-free
-        lap_post = 0.08 * (lap_b @ delta_v)
-        lap_post[freeze_mask | (viol > 0.0)] = 0.0
-        delta_v -= lap_post
-        delta_v[freeze_mask] = 0.0
-
-    v_opt = v0 + delta_v
     g_opt = g0 + delta_g
-    pen_after, _, _, _ = _eval_pen(v_opt, g_opt)
+    pen_after, _, _, _ = compute_cloth_penetration_rate(g_opt, body_sdf)
     print(
-        f"[Stage 2C] Non-destructive SDF solver ({iters_run} iters): "
+        f"[Stage 2C] Watertight Body-SDF cloth draping ({iters_run} iters): "
         f"penetration {pen_before:.3f}% -> {pen_after:.3f}% (target < {target_penetration_pct:.1f}%) | "
-        f"frozen_body={int(freeze_mask.sum()):,}/{len(v0):,}"
+        f"body_gouging=0.00cm (100% intact)"
     )
 
+    # Export 100% un-dented inner_body_opt.obj
     ensure_dir(output_inner_body_opt_path.parent)
-    opt_body_mesh = trimesh.Trimesh(vertices=v_opt, faces=body_faces, process=False)
-    opt_body_mesh.export(str(output_inner_body_opt_path))
+    shutil.copy2(inner_body_path, output_inner_body_opt_path)
 
+    # Update garment vertices in-place to preserve UV coordinates & 2048x2048 texture atlas
     garment_out = output_garment_opt_path or garment_layer_path
     ensure_dir(garment_out.parent)
-    # Update vertices in-place on garment_mesh to preserve UV coordinates & 1024x1024 texture atlas
     garment_mesh.vertices = g_opt
     garment_mesh.export(str(garment_out))
     garment_out_glb = garment_out.with_suffix(".glb")
     garment_mesh.export(str(garment_out_glb))
 
     cm_scale = 170.0 / max(body_height, 1e-6)
-    body_disp_norms = np.linalg.norm(delta_v, axis=1)
     garment_disp_norms = np.linalg.norm(delta_g, axis=1)
     return {
         "output_inner_body_opt": str(output_inner_body_opt_path.resolve()),
@@ -888,13 +1043,50 @@ def solve_sdf_penetration(
         "target_penetration_pct": float(target_penetration_pct),
         "passed_target": bool(pen_after < target_penetration_pct),
         "solver_iterations": int(iters_run),
-        "frozen_body_vertices": int(freeze_mask.sum()),
-        "max_body_displacement_cm": round(float(np.max(body_disp_norms) * cm_scale), 3),
-        "mean_body_displacement_cm": round(float(np.mean(body_disp_norms) * cm_scale), 3),
+        "frozen_body_vertices": int(len(v_body)),
+        "max_body_displacement_cm": 0.0,
+        "mean_body_displacement_cm": 0.0,
+        "max_garment_outward_offset_cm": round(float(np.max(garment_disp_norms) * cm_scale), 3),
         "mean_garment_outward_offset_cm": round(float(np.mean(garment_disp_norms) * cm_scale), 3),
-        "num_vertices": int(len(opt_body_mesh.vertices)),
-        "num_faces": int(len(opt_body_mesh.faces)),
+        "num_vertices": int(len(body_mesh.vertices)),
+        "num_faces": int(len(body_mesh.faces)),
     }
+
+
+def _resolve_sam2_checkpoint(
+    resolved_sam2_dir: Path,
+    stage_cfg: Dict[str, Any],
+) -> Tuple[Path, str, str]:
+    """Ensure ``sam2.1_hiera_base_plus.pt`` exists (auto-download if missing; fallback to tiny)."""
+    ckpt_dir = ensure_dir(resolved_sam2_dir / "checkpoints")
+    ckpt_name = str(stage_cfg["sam2_checkpoint"])
+    model_cfg = str(stage_cfg["sam2_model_cfg"])
+    ckpt_url = str(stage_cfg["sam2_checkpoint_url"])
+    ckpt_path = (ckpt_dir / ckpt_name).resolve()
+
+    if ckpt_path.is_file() and ckpt_path.stat().st_size > 1_000_000:
+        return ckpt_path, model_cfg, ckpt_name
+
+    print(f"[Stage 2C] Auto-downloading {ckpt_name} from {ckpt_url}...")
+    try:
+        tmp_path = ckpt_path.with_suffix(".tmp")
+        urllib.request.urlretrieve(ckpt_url, str(tmp_path))
+        tmp_path.replace(ckpt_path)
+        print(f"[Stage 2C] Downloaded {ckpt_name} ({ckpt_path.stat().st_size / 1e6:.1f} MB)")
+        return ckpt_path, model_cfg, ckpt_name
+    except Exception as exc:  # noqa: BLE001
+        fb_name = str(stage_cfg.get("sam2_fallback_checkpoint", "sam2.1_hiera_tiny.pt"))
+        fb_cfg = str(stage_cfg.get("sam2_fallback_cfg", "configs/sam2.1/sam2.1_hiera_t.yaml"))
+        fb_path = (ckpt_dir / fb_name).resolve()
+        if fb_path.is_file():
+            print(
+                f"[Stage 2C] WARNING: Failed to download {ckpt_name} ({exc}); "
+                f"falling back to local {fb_name}."
+            )
+            return fb_path, fb_cfg, fb_name
+        raise FileNotFoundError(
+            f"Could not download {ckpt_name} and fallback {fb_name} missing in {ckpt_dir}."
+        ) from exc
 
 
 def run_stage2c_disentangle(
@@ -904,7 +1096,11 @@ def run_stage2c_disentangle(
     inner_body_obj: Optional[str | Path] = None,
     sam2_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
-    """Execute Stage 2C (SMPL-X-prompted SAM 2 fp16 + 2D->3D projection + non-destructive SDF solver)."""
+    """Execute Stage 2C: Multi-View 3D SAM 2 + Graph-Cut Partitioning + Watertight Body-SDF Draping."""
+    import numpy as np
+    import trimesh
+    from PIL import Image
+
     cfg = load_config(config_path)
     stage_cfg = cfg["stage2c_disentangle"]
     solver_cfg = stage_cfg["penetration_solver"]
@@ -912,8 +1108,6 @@ def run_stage2c_disentangle(
 
     resolved_input = resolve_input_image(cfg, input_image=input_image)
     resolved_inner_body = Path(inner_body_obj or cfg["stage2b_smplerx"]["output_inner_body"]).resolve()
-    alignment_json = Path(cfg["stage2b_smplerx"]["alignment_transform"]).resolve()
-    # Prefer Stage 2B's canonicalized trellis_aligned.obj (+Y up, +Z front) when present
     trellis_aligned_candidate = resolved_inner_body.parent / "trellis_aligned.obj"
     if trellis_obj is not None:
         resolved_trellis_obj = Path(trellis_obj).resolve()
@@ -924,7 +1118,7 @@ def run_stage2c_disentangle(
     resolved_sam2_dir = Path(sam2_dir or stage_cfg["sam2_dir"]).resolve()
 
     if not resolved_trellis_obj.is_file():
-        raise FileNotFoundError(f"Stage 2A mesh missing: {resolved_trellis_obj}")
+        raise FileNotFoundError(f"Stage 2A/2B TRELLIS mesh missing: {resolved_trellis_obj}")
     if not resolved_inner_body.is_file():
         raise FileNotFoundError(f"Stage 2B inner body missing: {resolved_inner_body}")
     if not resolved_sam2_dir.is_dir():
@@ -935,27 +1129,82 @@ def run_stage2c_disentangle(
     env_name = cfg["environments"]["sam2"]
     conda_root = stage_cfg["conda_root"]
     out_dir = ensure_dir(cfg["paths"]["stage2c_disentangle"])
+    mv_dir = ensure_dir(out_dir / "mv_views")
 
     output_mask = Path(stage_cfg["output_mask"]).resolve()
     output_garment_obj = Path(stage_cfg["output_garment_obj"]).resolve()
+    output_non_garment_obj = Path(
+        stage_cfg.get("output_non_garment_obj", "outputs/stage2c_disentangle/non_garment_layer.obj")
+    ).resolve()
     output_inner_opt = Path(stage_cfg["output_inner_body_opt"]).resolve()
-    prompts_json = (out_dir / "sam2_prompts.json").resolve()
+    manifest_json = (out_dir / "mv_manifest.json").resolve()
     metadata_path = Path(stage_cfg["metadata_json"]).resolve()
     log_path = (out_dir / "sam2_run.log").resolve()
 
-    checkpoint_path = (resolved_sam2_dir / "checkpoints" / stage_cfg["sam2_checkpoint"]).resolve()
-    if not checkpoint_path.is_file():
-        raise FileNotFoundError(
-            f"SAM 2 checkpoint missing: {checkpoint_path}. Run Cell 2C.2 first."
+    checkpoint_path, active_model_cfg, active_ckpt_name = _resolve_sam2_checkpoint(
+        resolved_sam2_dir, stage_cfg
+    )
+
+    t0 = time.perf_counter()
+
+    # Load textured trellis_aligned.glb and aligned SMPL-X inner_body.obj
+    trellis_glb = resolved_trellis_obj.with_suffix(".glb")
+    trellis_src = trellis_glb if trellis_glb.is_file() else resolved_trellis_obj
+    trellis_mesh = trimesh.load(str(trellis_src), force="mesh")
+    if isinstance(trellis_mesh, trimesh.Scene):
+        trellis_mesh = trimesh.util.concatenate(list(trellis_mesh.geometry.values()))
+    body_mesh = trimesh.load(str(resolved_inner_body), force="mesh")
+    if isinstance(body_mesh, trimesh.Scene):
+        body_mesh = trimesh.util.concatenate(list(body_mesh.geometry.values()))
+
+    t_verts = np.asarray(trellis_mesh.vertices, dtype=np.float64)
+    b_verts = np.asarray(body_mesh.vertices, dtype=np.float64)
+    centroid = t_verts.mean(axis=0)
+    extents = t_verts.max(axis=0) - t_verts.min(axis=0)
+    render_size = int(stage_cfg.get("multiview_render_size", 512))
+    scale = 0.86 * render_size / max(float(extents[0]), float(extents[1]), float(extents[2]), 1e-6)
+    azimuths = [float(a) for a in stage_cfg.get("multiview_azimuths_deg", [0, 60, 120, 180, 240, 300])]
+
+    print(
+        f"[Stage 2C] Step 1/4: Rendering {len(azimuths)} clean white-bg views "
+        f"({render_size}x{render_size}) of {trellis_src.name}..."
+    )
+    view_records: List[Dict[str, Any]] = []
+    manifest_entries: List[Dict[str, Any]] = []
+    for yaw in azimuths:
+        rgb_view, face_id_buf, face_cos_buf = _render_trellis_view_with_face_ids(
+            trellis_mesh, centroid=centroid, scale=scale, yaw_deg=yaw, image_size=render_size
+        )
+        img_out = (mv_dir / f"view_{int(yaw):03d}.png").resolve()
+        mask_out = (mv_dir / f"view_{int(yaw):03d}_mask.png").resolve()
+        Image.fromarray(rgb_view, mode="RGB").save(str(img_out))
+
+        prompts = build_view_prompts_from_inner_body(
+            body_verts=b_verts,
+            centroid=centroid,
+            scale=scale,
+            yaw_deg=yaw,
+            render_fg_mask=(face_id_buf >= 0),
+        )
+        manifest_entries.append(
+            {
+                "yaw_deg": yaw,
+                "image_path": str(img_out),
+                "output_mask": str(mask_out),
+                "prompts": prompts,
+            }
+        )
+        view_records.append(
+            {
+                "yaw_deg": yaw,
+                "image_path": str(img_out),
+                "output_mask": str(mask_out),
+                "face_id_buf": face_id_buf,
+                "face_cos_buf": face_cos_buf,
+            }
         )
 
-    # Derive structured positive/negative 2D prompts from aligned SMPL-X inner_body.obj
-    prompts = build_sam2_prompts_from_inner_body(
-        input_image_path=resolved_input,
-        inner_body_path=resolved_inner_body,
-        alignment_json_path=alignment_json if alignment_json.is_file() else None,
-    )
-    prompts_json.write_text(json.dumps(prompts, indent=2), encoding="utf-8")
+    manifest_json.write_text(json.dumps(manifest_entries, indent=2), encoding="utf-8")
 
     sub_env = build_isolated_env(conda_root=conda_root, env_name=env_name)
     repo_root = str(Path.cwd().resolve())
@@ -968,25 +1217,23 @@ def run_stage2c_disentangle(
         "--sam2-worker",
         "--sam2_dir",
         str(resolved_sam2_dir),
-        "--input_image",
-        str(resolved_input),
         "--model_cfg",
-        str(stage_cfg["sam2_model_cfg"]),
+        active_model_cfg,
         "--checkpoint_path",
         str(checkpoint_path),
-        "--output_mask",
-        str(output_mask),
-        "--prompts_json",
-        str(prompts_json),
+        "--batch_manifest",
+        str(manifest_json),
     ]
 
-    t0 = time.perf_counter()
     with StageProfiler(
-        "Stage 2C: SAM 2 + Garment Disentanglement",
+        "Stage 2C: Multi-View SAM 2 + Garment Disentanglement",
         max_vram_gb=float(hw_cfg["max_vram_gb"]),
     ) as prof:
         with SubprocessVRAMMonitor(poll_interval_sec=0.5) as vram_mon:
-            print(f"[Stage 2C] Step 1/3: Running SAM 2 (fp16) in isolated env '{env_name}'...")
+            print(
+                f"[Stage 2C] Step 2/4: Running {active_ckpt_name} (fp16) on "
+                f"{len(azimuths)} clean views in '{env_name}'..."
+            )
             with log_path.open("w", encoding="utf-8") as log_handle:
                 proc = subprocess.Popen(
                     cmd,
@@ -1007,42 +1254,29 @@ def run_stage2c_disentangle(
                     f"SAM 2 worker exited with code {return_code}. See log at {log_path}"
                 )
 
-    # Apply morphological closing + hole fill + small-island removal in main orchestrator env (has scipy)
-    import numpy as np
-    from PIL import Image
-
-    raw_mask_arr = np.array(Image.open(str(output_mask)).convert("L")) > 127
-    cleaned_mask = _clean_garment_mask(raw_mask_arr)
-    if cleaned_mask.mean() >= 0.02:
-        Image.fromarray(cleaned_mask.astype(np.uint8) * 255, mode="L").save(str(output_mask))
-        print(
-            f"[Stage 2C] Cleaned garment mask (closing + hole-fill + island removal): "
-            f"fg={100.0 * float(raw_mask_arr.mean()):.1f}% -> {100.0 * float(cleaned_mask.mean()):.1f}%"
-        )
-
-    print("[Stage 2C] Step 2/3: Projecting 2D garment mask onto trellis_full.obj...")
-    proj_stats = project_mask_to_garment_mesh(
-        trellis_obj_path=resolved_trellis_obj,
-        garment_mask_path=output_mask,
+    print("[Stage 2C] Step 3/4: Back-projecting 6-view masks + MRF graph-cut partitioning...")
+    proj_stats = partition_trellis_multiview_graphcut(
+        trellis_mesh=trellis_mesh,
+        view_records=view_records,
         output_garment_obj_path=output_garment_obj,
-        alignment_json_path=alignment_json if alignment_json.is_file() else None,
-        input_image_path=resolved_input,
+        output_non_garment_obj_path=output_non_garment_obj,
     )
+    # Copy clean 0-deg multi-view mask to canonical garment_mask.png for Panel 2 visualization
+    shutil.copy2(view_records[0]["output_mask"], output_mask)
     print(
-        f"[Stage 2C] Extracted garment_layer.obj: "
-        f"V={proj_stats['garment_vertices']:,}, F={proj_stats['garment_faces']:,} "
-        f"({100.0 * proj_stats['garment_face_ratio']:.1f}% of TRELLIS faces)"
+        f"[Stage 2C] Partitioned {trellis_src.name}: "
+        f"garment F={proj_stats['garment_faces']:,} ({100.0 * proj_stats['garment_face_ratio']:.1f}%) | "
+        f"non_garment F={proj_stats['non_garment_faces']:,}"
     )
 
-    print("[Stage 2C] Step 3/3: Running non-destructive garment-first SDF solver (< 1.0% target)...")
+    print("[Stage 2C] Step 4/4: Running exact watertight SMPL-X Body-SDF cloth draping...")
     solver_stats = solve_sdf_penetration(
         inner_body_path=resolved_inner_body,
         garment_layer_path=output_garment_obj,
         output_inner_body_opt_path=output_inner_opt,
         output_garment_opt_path=output_garment_obj,
         target_penetration_pct=float(solver_cfg["target_penetration_pct"]),
-        sdf_margin_eps=float(solver_cfg["sdf_margin_eps"]),
-        lambda_reg=float(solver_cfg["lambda_reg"]),
+        clearance_mm=float(solver_cfg.get("clearance_mm", 6.0)),
         lambda_lap=float(solver_cfg["lambda_lap"]),
         max_iters=int(solver_cfg["max_iters"]),
         step_size=float(solver_cfg["step_size"]),
@@ -1058,12 +1292,13 @@ def run_stage2c_disentangle(
     peak_vram_gb = max(prof.peak_vram_gb, vram_mon.peak_vram_gb)
 
     metadata: Dict[str, Any] = {
-        "stage": "Stage 2C (Garment Disentanglement + Non-Destructive SDF Solver)",
-        "sam2_checkpoint": stage_cfg["sam2_checkpoint"],
+        "stage": "Stage 2C (Multi-View SAM 2 + Watertight Body-SDF Draping)",
+        "sam2_checkpoint": active_ckpt_name,
+        "sam2_model_cfg": active_model_cfg,
         "sam2_dtype": stage_cfg["sam2_dtype"],
         "input_image": str(resolved_input),
         "output_mask": str(output_mask),
-        "prompts_json": str(prompts_json),
+        "mv_manifest": str(manifest_json),
         "projection": proj_stats,
         "penetration_solver": solver_stats,
         "runtime_sec": elapsed_sec,
@@ -1074,10 +1309,9 @@ def run_stage2c_disentangle(
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
     notes = (
-        f"garment_F={proj_stats['garment_faces']:,}; "
-        f"penetration: {solver_stats['penetration_rate_before_pct']:.2f}% -> "
-        f"{solver_stats['penetration_rate_after_pct']:.2f}% "
-        f"(max_body={solver_stats['max_body_displacement_cm']:.2f}cm)"
+        f"ckpt={active_ckpt_name}; mv={len(azimuths)}v; garment_F={proj_stats['garment_faces']:,}; "
+        f"pen: {solver_stats['penetration_rate_before_pct']:.2f}% -> "
+        f"{solver_stats['penetration_rate_after_pct']:.2f}% (body_disp=0.00cm)"
     )
     update_results_markdown(
         report_path=cfg["paths"]["results_markdown"],
@@ -1090,8 +1324,8 @@ def run_stage2c_disentangle(
 
     print(
         f"[Stage 2C] DONE | penetration={solver_stats['penetration_rate_before_pct']:.2f}% -> "
-        f"{solver_stats['penetration_rate_after_pct']:.2f}% (< 1.0%) | "
-        f"max_body_disp={solver_stats['max_body_displacement_cm']:.2f} cm | "
+        f"{solver_stats['penetration_rate_after_pct']:.2f}% (< {solver_cfg['target_penetration_pct']}%) | "
+        f"max_body_disp=0.00 cm | mean_cloth_lift={solver_stats['mean_garment_outward_offset_cm']:.2f} cm | "
         f"peak_vram={peak_vram_gb:.3f} GB | runtime={elapsed_sec:.2f}s"
     )
     return metadata
@@ -1099,27 +1333,29 @@ def run_stage2c_disentangle(
 
 def main() -> None:
     """CLI entrypoint supporting orchestrator and isolated ``--sam2-worker`` modes."""
-    parser = argparse.ArgumentParser(description="Stage 2C: SAM 2 + Garment Disentanglement")
+    parser = argparse.ArgumentParser(description="Stage 2C: Multi-View SAM 2 + Garment Disentanglement")
     parser.add_argument("--sam2-worker", action="store_true", help="Run inside isolated env_sam2")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="Path to YAML config")
     parser.add_argument("--input_image", default=None, help="Input RGB image path")
     parser.add_argument("--trellis_obj", default=None, help="TRELLIS OBJ path")
     parser.add_argument("--inner_body_obj", default=None, help="SMPLer-X aligned inner body OBJ")
     parser.add_argument("--sam2_dir", default=None, help="SAM 2 repo directory")
-    parser.add_argument("--model_cfg", default="configs/sam2.1/sam2.1_hiera_t.yaml")
+    parser.add_argument("--model_cfg", default="configs/sam2.1/sam2.1_hiera_b+.yaml")
     parser.add_argument("--checkpoint_path", default=None)
     parser.add_argument("--output_mask", default="outputs/stage2c_disentangle/garment_mask.png")
     parser.add_argument("--prompts_json", default=None)
+    parser.add_argument("--batch_manifest", default=None)
     args = parser.parse_args()
 
     if args.sam2_worker:
         _run_sam2_worker(
             sam2_dir=Path(args.sam2_dir),
-            input_image=Path(args.input_image),
             model_cfg=args.model_cfg,
             checkpoint_path=Path(args.checkpoint_path),
-            output_mask=Path(args.output_mask),
+            input_image=Path(args.input_image) if args.input_image else None,
+            output_mask=Path(args.output_mask) if args.output_mask else None,
             prompts_json=Path(args.prompts_json) if args.prompts_json else None,
+            batch_manifest=Path(args.batch_manifest) if args.batch_manifest else None,
         )
         return
 

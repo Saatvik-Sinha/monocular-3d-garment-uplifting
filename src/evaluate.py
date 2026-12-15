@@ -23,8 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.stage1_baseline_lhm import resolve_input_image
 from src.stage2c_disentangle import (
-    _build_anatomy_freeze_mask,
-    _sample_oriented_garment_surface,
+    WatertightBodySDF,
     compute_cloth_penetration_rate,
 )
 from src.utils_io import (
@@ -67,8 +66,12 @@ def extract_foreground_mask(
 
     garment_mask = None
     if garment_mask_path is not None and garment_mask_path.is_file():
-        gm_img = Image.open(str(garment_mask_path)).convert("L").resize((w, h))
-        garment_mask = np.array(gm_img) > 127
+        gm_raw = Image.open(str(garment_mask_path)).convert("L")
+        gm_w, gm_h = gm_raw.size
+        # Only use garment_mask as pixel-aligned GrabCut seed when it matches the input photo's
+        # aspect ratio (multi-view white-bg 512x512 render masks live in canonical 3D render space).
+        if abs((gm_w / max(gm_h, 1)) - (w / max(h, 1))) < 0.08:
+            garment_mask = np.array(gm_raw.resize((w, h))) > 127
 
     try:
         import cv2
@@ -266,8 +269,8 @@ def render_mesh_orthographic(
         faces = np.asarray(mesh.faces, dtype=np.int64)
         mode, attr, tex_rgb = _extract_mesh_appearance(mesh)
 
-        if len(faces) > 35000:
-            step = max(1, len(faces) // 30000)
+        if len(faces) > 65000:
+            step = max(1, len(faces) // 60000)
             faces = faces[::step]
 
         v0 = verts[faces[:, 0]]
@@ -784,29 +787,17 @@ def run_stage3_evaluation(
         )
 
         # Re-verify cloth-body penetration rates directly from exported meshes
-        # using the same garment-covered active body mask as Stage 2C.
-        v_before = np.asarray(m_inner_before.vertices, dtype=np.float64)
-        v_after = np.asarray(m_inner_after.vertices, dtype=np.float64)
+        # using exact watertight SMPL-X Body-SDF (identical to Stage 2C).
         garment_raw_path = garment_obj.parent / "garment_layer_raw.obj"
         m_garment_raw = _load_trimesh(garment_raw_path) if garment_raw_path.is_file() else m_garment
         g_verts_raw = np.asarray(m_garment_raw.vertices, dtype=np.float64)
-        body_height = float(np.max(v_before.max(axis=0) - v_before.min(axis=0)))
-        prox_band = 0.14 * max(body_height, 1e-4)
-        active_body_mask = ~_build_anatomy_freeze_mask(v_before, g_verts_raw, proximity_band=prox_band)
+        g_verts_opt = np.asarray(m_garment.vertices, dtype=np.float64)
 
-        g_pts_raw, g_nrms_raw = _sample_oriented_garment_surface(
-            m_garment_raw, body_centroid=v_before.mean(axis=0), num_samples=20000
-        )
-        pen_before, _, _, _, _ = compute_cloth_penetration_rate(
-            v_before, g_pts_raw, g_nrms_raw, cKDTree(g_pts_raw), prox_band, eval_mask=active_body_mask
-        )
+        body_sdf_before = WatertightBodySDF(m_inner_before, k_neighbors=12)
+        pen_before, _, _, _ = compute_cloth_penetration_rate(g_verts_raw, body_sdf_before)
 
-        g_pts_opt, g_nrms_opt = _sample_oriented_garment_surface(
-            m_garment, body_centroid=v_before.mean(axis=0), num_samples=20000
-        )
-        pen_after, _, _, _, _ = compute_cloth_penetration_rate(
-            v_after, g_pts_opt, g_nrms_opt, cKDTree(g_pts_opt), prox_band, eval_mask=active_body_mask
-        )
+        body_sdf_after = WatertightBodySDF(m_inner_after, k_neighbors=12)
+        pen_after, _, _, _ = compute_cloth_penetration_rate(g_verts_opt, body_sdf_after)
 
         # Aggregate resource metrics from stage metadata JSONs
         m1 = _read_json_if_exists(cfg["stage1_lhm"]["metadata_json"])

@@ -19,7 +19,9 @@
 | **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1): **11/11 passed** on T4 (`14.16 GB` peak VRAM, `5.57 min/subj`, Pen `16.03% -> 0.31%`, Track B IoU `0.6605` vs LHM `0.5999`) | **COMPLETED** |
 | **Checkpoint A** | Fixes 1–4: AVIF/WebP sanitizer + log archival, Stage 2B front-lock/centering, Stage 2C SMPL-X SAM 2 prompts + non-destructive SDF solver (`subject1`: Pen 27.80% -> 0.33%, IoU 0.7534, LM Err 0.0374) | **COMPLETED** |
 | **Checkpoint B** | Fixes 5–7 + Polish: UV texture preservation (`trellis_aligned.glb`, `garment_layer.glb`), pure-NumPy Z-buffered UV rasterizer, posed+RGB LHM baseline, stray-island removal, 6-panel showcase (`Body | Cloth 0° & 180°`) | **COMPLETED** |
-| **Final Report** | 5-page rubric-aligned technical report (`report/final_report.md`) + cropped hero (`report/hero_ablation_grid.png`) & failure (`report/failure_cases_grid.png`) visual grids | **COMPLETED** |
+| **Final Report** | 5-page rubric-aligned technical report (`report/final_report.md`) + Appendix A + cropped hero & failure visual grids | **COMPLETED** |
+| **V2-Checkpoint 1** | Upgrades 1–4: TRELLIS `simplify=0.70`/`tex=2048` (OOM->1024 fallback), `smpler_x_b32` auto-dl, 6-view white-bg `sam2.1_hiera_base_plus` + MRF graph-cut (`garment` + `non_garment`), exact watertight SMPL-X Body-SDF draping (`0.0 cm` body gouging, `<0.5%` pen) | **READY FOR COLAB TEST** |
+| **V2-Checkpoint 2** | Upgrades 5–7: Full textured composition in Panel 6 (`non_garment` + draped `garment`), 2x SSAA + studio lighting in `evaluate.py`, standalone virtual try-on demo (`src/demo_garment_swap.py` + Cell 4.2) | **NEXT** |
 
 ---
 
@@ -97,6 +99,12 @@
 * **`report/final_report.md`**: 5-page technical report structured around Problem Statement 1 rubric weights—Sections 1–2 (Baseline & 4-Env Multi-Conda Systems Engineering, 20%), Section 3 (Explicit LaTeX Mathematical Formulation for SMPL-X alignment, SAM 2 prompting/projection, and non-destructive SDF solver, 35%), Section 4 ($N=11$ Quantitative Ablations, hero grid, and explicit failure diagnosis of `subject3`, `subject4`, and `subject2`, 25%), Section 5 (Reproducibility & Modular Code Architecture, 20%), and Appendix A (full 11-row `batch_ablation_grid.png`).
 * **`report/hero_ablation_grid.png`** (`3541x3190`) & **`report/failure_cases_grid.png`** (`3541x1276`): Cropped, left-labeled visual grids extracted from `report/batch_ablation_grid.png` (`subject1, 5, 8, 9, 11` hero rows; `subject3, 4` failure rows).
 
+### V2-Checkpoint 1 (Upgrades 1–4)
+* **Upgrade 1 (`configs/default.yaml`, `src/stage2a_trellis.py`)**: Reduced TRELLIS decimation `simplify: 0.95 -> 0.70` (~25k–35k triangles) and bumped `texture_size: 1024 -> 2048` with `torch.cuda.OutOfMemoryError` fallback to `1024`.
+* **Upgrade 2 (`configs/default.yaml`, `src/stage2b_smplerx.py`)**: Upgraded default SMPLer-X checkpoint to `smpler_x_b32` (103M, auto-downloaded from `caizhongang/SMPLer-X` HF repo if missing, fallback to `smpler_x_s32`).
+* **Upgrade 3 (`src/stage2c_disentangle.py`)**: Auto-downloads `sam2.1_hiera_base_plus.pt` (`fp16`), renders `trellis_aligned.glb` on pure-white background from 6 azimuths (`0..300°`, `512x512`) recording exact per-pixel `face_id_buf`, projects aligned SMPL-X per-view prompts, runs SAM 2 in one batch pass, applies 8-iter sparse face-adjacency MRF smoothing + `<2%` island pruning, and partitions cleanly into UV-textured `garment_layer.glb` + `non_garment_layer.glb`.
+* **Upgrade 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Keeps `inner_body_opt.obj` 100% un-dented (`0.0 cm` body gouging). `WatertightBodySDF` computes exact Baerentzen-Aanaes angle-weighted pseudonormal signed distance against closed SMPL-X and drapes penetrating garment vertices outward (`6 mm` clearance, Laplacian + edge regularization) until exact penetration `= 0.0%` (`< 0.5%`), synced in Stage 3.
+
 ---
 
 ## 3. Exact Data Flow & Interfaces
@@ -132,26 +140,27 @@
 * `_extract_3dgs_rgb_colors (L214-L292)`, `_pointcloud_to_mesh (L295-L375)`, `convert_to_baseline_obj (L378-L455)` (exports `.obj`, `.glb`, `baseline_mesh_colors.npy`), `run_stage1_baseline (L458-L610)`, `main (L613-L631)`
 
 ### `src/stage2a_trellis.py`
-* `_run_trellis_worker (L39-L115)`, `convert_glb_to_obj (L118-L154)`, `run_stage2a_trellis (L157-L297)`, `main (L300-L340)`
+* `_run_trellis_worker (L40-L135)` (OOM fallback 2048->1024), `convert_glb_to_obj (L138-L174)`, `run_stage2a_trellis (L177-L317)`, `main (L320-L360)`
 
 ### `src/stage2b_smplerx.py`
 * `stage_single_frame_input (L49-L61)`, `discover_smplerx_params (L64-L74)`, `_generate_canonical_rotations (L77-L89)`
 * `_quick_fg_mask_from_image (L158-L186)`, `_project_points_2d_mask (L189-L218)`, `_mask_iou (L221-L226)`
 * `_estimate_smplx_front_vector (L229-L255)`, `_estimate_trellis_front_vector (L258-L305)`
-* `align_smplx_to_trellis (L308-L588)` (exports `inner_body.obj`, `trellis_aligned.obj`, textured `trellis_aligned.glb`), `run_stage2b_smplerx (L591-L842)`, `main (L845-L863)`
+* `align_smplx_to_trellis (L308-L588)`, `run_stage2b_smplerx (L591-L893)` (auto-downloads `smpler_x_b32`), `main (L896-L914)`
 
 ### `src/stage2c_disentangle.py`
-* `_clean_garment_mask (L49-L67)`, `build_sam2_prompts_from_inner_body (L70-L197)`, `_run_sam2_worker (L200-L292)`, `_subdivide_textured_mesh (L295-L337)`
-* `project_mask_to_garment_mesh (L340-L495)` (full-person bbox + non-dilated face-centroid projection + `<2%` island removal + midpoint UV subdivision)
-* `_build_uniform_laplacian (L498-L514)`, `_extract_unique_edges (L517-L525)`, `_sample_oriented_garment_surface (L528-L564)`
-* `_build_anatomy_freeze_mask (L567-L609)`, `compute_cloth_penetration_rate (L612-L638)`, `solve_sdf_penetration (L641-L897)`
-* `run_stage2c_disentangle (L900-L1097)`, `main (L1100-L1136)`
+* `_clean_garment_mask (L58-L76)`, `_rotate_y_axis (L79-L92)`, `_extract_uv_appearance (L95-L122)`
+* `_render_trellis_view_with_face_ids (L125-L238)`, `build_view_prompts_from_inner_body (L241-L343)`, `_run_sam2_worker (L346-L460)` (batch manifest)
+* `_subdivide_textured_mesh (L463-L504)`, `partition_trellis_multiview_graphcut (L507-L643)` (`garment_layer` + `non_garment_layer`)
+* `_build_uniform_laplacian (L646-L662)`, `_extract_unique_edges (L665-L673)`, `_closest_point_on_triangles_batch (L676-L753)`
+* `WatertightBodySDF (L756-L892)`, `compute_cloth_penetration_rate (L895-L915)`, `solve_sdf_penetration (L918-L1053)`
+* `_resolve_sam2_checkpoint (L1056-L1089)`, `run_stage2c_disentangle (L1092-L1331)`, `main (L1334-L1372)`
 
 ### `src/evaluate.py`
-* `_load_trimesh (L41-L53)`, `extract_foreground_mask (L56-L112)`, `_extract_mesh_appearance (L131-L161)`, `repose_tpose_arms_to_standing (L164-L217)`
-* `render_mesh_orthographic (L220-L355)` (pure-NumPy per-pixel float32 Z-buffer + barycentric UV/vertex-color rasterizer)
-* `compute_silhouette_iou (L378-L386)`, `compute_landmark_reprojection_error (L441-L448)`, `compute_multiview_identity_similarity (L474-L536)`
-* `evaluate_against_3d_gt (L539-L564)`, `_compose_disentangled_triptych (L574-L604)`, `_save_ablation_figure (L607-L654)`, `run_stage3_evaluation (L657-L972)`, `main (L975-L989)`
+* `_load_trimesh (L40-L52)`, `extract_foreground_mask (L55-L115)`, `_extract_mesh_appearance (L134-L164)`, `repose_tpose_arms_to_standing (L167-L220)`
+* `render_mesh_orthographic (L223-L358)` (65k face cap, Z-buffered UV rasterizer)
+* `compute_silhouette_iou (L381-L389)`, `compute_landmark_reprojection_error (L444-L451)`, `compute_multiview_identity_similarity (L477-L539)`
+* `evaluate_against_3d_gt (L542-L567)`, `_compose_disentangled_triptych (L577-L607)`, `_save_ablation_figure (L610-L657)`, `run_stage3_evaluation (L660-L963)`, `main (L966-L980)`
 
 ### `src/batch_evaluate.py`
 * `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`
