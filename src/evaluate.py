@@ -226,16 +226,22 @@ def render_mesh_orthographic(
     yaw_deg: float = 0.0,
     flip_up: bool = True,
     canonical_z_front: bool = False,
+    ssaa: int = 2,
 ) -> Tuple[Any, Any]:
-    """Pure-NumPy z-buffered orthographic rasterizer supporting UV textures & vertex colors.
+    """Pure-NumPy z-buffered orthographic rasterizer with 2x SSAA & studio lighting.
 
     Zero OpenGL/EGL/pyrender dependencies: performs exact barycentric interpolation
-    of UV coordinates (sampling 1024x1024 texture maps), per-vertex RGB colors, or
-    Lambertian-shaded flat colors across a float32 z-buffer.
+    of UV coordinates (sampling 1024x1024/2048x2048 texture maps), per-vertex RGB
+    colors, or clay shading across a float32 z-buffer, modulated by soft directional
+    studio lighting (ambient 0.72 + key 0.22 + fill 0.06) and optional 2x SSAA
+    downsampled via ``PIL.Image.Resampling.LANCZOS``.
     """
     import numpy as np
+    from PIL import Image
 
-    w, h = image_size
+    out_w, out_h = image_size
+    ss = max(1, int(ssaa))
+    w, h = out_w * ss, out_h * ss
     all_verts = np.vstack([np.asarray(m.vertices, dtype=np.float64) for m, _ in meshes])
     centroid = all_verts.mean(axis=0)
     centered_all = all_verts - centroid
@@ -251,8 +257,11 @@ def render_mesh_orthographic(
     max_ext = float(max(extents[up_axis], extents[horiz_axis], 1e-6))
     scale = 0.86 * min(w, h) / max_ext
 
-    light_dir = np.array([0.30, 0.40, 0.86], dtype=np.float64)
-    light_dir /= np.linalg.norm(light_dir)
+    # Soft directional studio lighting: front-top key light + gentle side fill light
+    key_dir = np.array([0.28, 0.45, 0.85], dtype=np.float64)
+    key_dir /= np.linalg.norm(key_dir)
+    fill_dir = np.array([-0.55, 0.15, 0.82], dtype=np.float64)
+    fill_dir /= np.linalg.norm(fill_dir)
 
     rgb_buf = np.full((h, w, 3), 245.0, dtype=np.float32)
     mask_buf = np.zeros((h, w), dtype=bool)
@@ -284,8 +293,13 @@ def render_mesh_orthographic(
         pz = verts[:, depth_axis]
 
         n_cam = np.stack([fn[:, horiz_axis], -up_sign * fn[:, up_axis], np.abs(fn[:, depth_axis])], axis=1)
-        lambert = np.clip(np.abs(n_cam @ light_dir), 0.0, 1.0)
-        shade = (0.72 + 0.28 * lambert) if mode in ("uv", "vertex_color") else (0.28 + 0.72 * lambert)
+        key_l = np.clip(np.abs(n_cam @ key_dir), 0.0, 1.0)
+        fill_l = np.clip(np.abs(n_cam @ fill_dir), 0.0, 1.0)
+        shade = (
+            (0.72 + 0.22 * key_l + 0.06 * fill_l)
+            if mode in ("uv", "vertex_color")
+            else (0.28 + 0.56 * key_l + 0.16 * fill_l)
+        )
 
         f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
         x0, y0, z0 = px[f0], py[f0], pz[f0]
@@ -355,7 +369,19 @@ def render_mesh_orthographic(
             else:
                 sub_rgb[closer] = np.clip(base_rgb * sh, 0.0, 255.0)
 
-    return rgb_buf.astype(np.uint8), mask_buf
+    rgb_out = rgb_buf.astype(np.uint8)
+    if ss > 1:
+        resample_lanczos = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
+        resample_nearest = getattr(getattr(Image, "Resampling", Image), "NEAREST", Image.NEAREST)
+        rgb_out = np.asarray(
+            Image.fromarray(rgb_out, mode="RGB").resize((out_w, out_h), resample=resample_lanczos),
+            dtype=np.uint8,
+        )
+        mask_img = Image.fromarray(mask_buf.astype(np.uint8) * 255, mode="L").resize(
+            (out_w, out_h), resample=resample_nearest
+        )
+        mask_buf = np.asarray(mask_img) > 127
+    return rgb_out, mask_buf
 
 
 def _crop_and_normalize_mask(mask: Any, size: int = 256) -> Any:
@@ -495,6 +521,7 @@ def compute_multiview_identity_similarity(
             yaw_deg=yaw,
             flip_up=flip_up,
             canonical_z_front=canonical_z_front,
+            ssaa=1,
         )
         rendered_faces.append(_crop_face_region(r_rgb, r_mask, out_size=112))
 
@@ -690,6 +717,18 @@ def run_stage3_evaluation(
     garment_obj = Path(cfg["stage2c_disentangle"]["output_garment_obj"]).resolve()
     garment_glb = garment_obj.with_suffix(".glb")
     garment_src = garment_glb if garment_glb.is_file() else garment_obj
+
+    non_garment_obj = Path(
+        cfg["stage2c_disentangle"].get(
+            "output_non_garment_obj", "outputs/stage2c_disentangle/non_garment_layer.obj"
+        )
+    ).resolve()
+    non_garment_glb = non_garment_obj.with_suffix(".glb")
+    non_garment_src = (
+        non_garment_glb
+        if non_garment_glb.is_file()
+        else (non_garment_obj if non_garment_obj.is_file() else None)
+    )
     inner_after_obj = Path(cfg["stage2c_disentangle"]["output_inner_body_opt"]).resolve()
 
     arcface_path = (
@@ -713,6 +752,7 @@ def run_stage3_evaluation(
         m_trellis = _load_trimesh(trellis_obj)
         m_inner_before = _load_trimesh(inner_before_obj)
         m_garment = _load_trimesh(garment_src)
+        m_non_garment = _load_trimesh(non_garment_src) if non_garment_src is not None else None
         m_inner_after = _load_trimesh(inner_after_obj)
 
         # Pick best front-facing yaw maximizing Silhouette IoU (or fixed +Z front when canonicalized)
@@ -779,9 +819,18 @@ def run_stage3_evaluation(
             candidate_yaws=front_yaws,
             canonical_z_front=use_canonical_z,
         )
+        # Upgrade 5: Compose full textured human in Panel 6 & Row 3 metrics:
+        # non_garment_layer.glb (textured head/hair/arms/legs/shoes) + draped garment_layer.glb + inner_body
+        track_b_layers: List[Tuple[Any, Tuple[int, int, int]]] = [
+            (m_inner_after, (220, 180, 155)),
+        ]
+        if m_non_garment is not None and len(m_non_garment.faces) > 0:
+            track_b_layers.append((m_non_garment, (215, 180, 155)))
+        track_b_layers.append((m_garment, (95, 160, 220)))
+
         v3_metrics, r_v3 = _eval_variant(
             "3. Full Track B (Disentangled + SDF Fix)",
-            [(m_inner_after, (220, 180, 155)), (m_garment, (95, 160, 220))],
+            track_b_layers,
             candidate_yaws=front_yaws,
             canonical_z_front=use_canonical_z,
         )

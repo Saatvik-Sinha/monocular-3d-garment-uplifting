@@ -20,19 +20,15 @@
 | **Checkpoint A** | Fixes 1–4: AVIF/WebP sanitizer + log archival, Stage 2B front-lock/centering, Stage 2C SMPL-X SAM 2 prompts + non-destructive SDF solver (`subject1`: Pen 27.80% -> 0.33%, IoU 0.7534, LM Err 0.0374) | **COMPLETED** |
 | **Checkpoint B** | Fixes 5–7 + Polish: UV texture preservation (`trellis_aligned.glb`, `garment_layer.glb`), pure-NumPy Z-buffered UV rasterizer, posed+RGB LHM baseline, stray-island removal, 6-panel showcase (`Body | Cloth 0° & 180°`) | **COMPLETED** |
 | **Final Report** | 5-page rubric-aligned technical report (`report/final_report.md`) + Appendix A + cropped hero & failure visual grids | **COMPLETED** |
-| **V2-Checkpoint 1** | Upgrades 1–4: TRELLIS `simplify=0.70`/`tex=2048` (OOM->1024 fallback), `smpler_x_b32` auto-dl, 6-view white-bg `sam2.1_hiera_base_plus` + MRF graph-cut (`garment` + `non_garment`), exact watertight SMPL-X Body-SDF draping (`0.0 cm` body gouging, `<0.5%` pen) | **READY FOR COLAB TEST** |
-| **V2-Checkpoint 2** | Upgrades 5–7: Full textured composition in Panel 6 (`non_garment` + draped `garment`), 2x SSAA + studio lighting in `evaluate.py`, standalone virtual try-on demo (`src/demo_garment_swap.py` + Cell 4.2) | **NEXT** |
+| **V2-Checkpoint 1** | Upgrades 1–4: TRELLIS `simplify=0.70`/`tex=2048` (OOM->1024), `smpler_x_b32`, 6-view white-bg `sam2.1_hiera_base_plus` + MRF graph-cut, exact watertight Body-SDF draping (`0.0 cm` body gouging, `<0.5%` pen) | **COMPLETED** |
+| **V2-Checkpoint 2** | Upgrades 5–7: Full textured composition in Panel 6 (`non_garment` + draped `garment`), 2x SSAA + studio lighting in `evaluate.py`, standalone virtual try-on demo (`src/demo_garment_swap.py` + Cell 4.2) | **READY FOR COLAB TEST** |
 
 ---
 
 ## 2. What Was Built & Why
 
 ### Stage 0
-* **Directory Scaffold** (`configs/`, `data/input/`, `outputs/{stage1_lhm,stage2a_trellis,stage2b_smplerx,stage2c_disentangle}/`, `report/`, `src/`): Empty folders tracked with `.gitkeep` for disk-based handoff across isolated Conda environments.
-* **`requirements.txt`**: Lightweight orchestrator/mesh/eval packages (`trimesh`, `pyyaml`, `numpy`, `scipy`, `pillow`, `imageio`, `matplotlib`).
-* **`configs/default.yaml`**: Central config for paths, T4 guardrails (`max_vram_gb: 15.0`, `use_fp16: true`, `allow_bf16: false`), isolated env names (`env_lhm`, `trellis`, `smplerx`, `env_sam2`), checkpoints, and `< 1.0%` penetration target. Flags Verification Checkpoints (`stage1_lhm.prior_model_archive_url`, `stage2b_smplerx.repo_url`).
-* **`src/__init__.py`** & **`src/utils_io.py`**: CPU-safe lazy `torch` utilities (`StageProfiler`, `update_results_markdown`, `run_with_diagnostics` printing `=== DIAGNOSTIC BLOCK ===`, and `run_streamed` for live subprocess output).
-* **`run_pipeline.ipynb` (Cells 0.1–0.3)**: Split into 3 focused cells: Cell 0.1 (private GitHub sync via `GH_TOKEN` + `sys.modules` `src.*` cache flush so `git pull` reloads modules without kernel restart), Cell 0.2 (`nvidia-smi` T4 check & `requirements.txt` install), Cell 0.3 (Stage 0 smoke test).
+* Scaffold (`configs/`, `data/input/`, `outputs/`, `report/`, `src/`), lightweight `requirements.txt`, central `configs/default.yaml` (T4 caps `<= 15.0 GB`, `fp16` only, `< 1.0%` pen), CPU-safe `src/utils_io.py`, and `run_pipeline.ipynb` Cells 0.1–0.3 (private GitHub sync + `sys.modules` flush, T4 check, smoke test).
 
 ### Stage 1
 * **`configs/default.yaml` (updated)**: Added `stage1_lhm.lhm_dir` (`/content/third_party/LHM`), `conda_root` (`/content/miniconda3`), `model_name` (`LHM-MINI`), and `metadata_json` (`outputs/stage1_lhm/stage1_metadata.json`).
@@ -66,16 +62,8 @@
   * **Cell 2B.3**: Downloads `smpler_x_s32.pth.tar` (HF) + Faster R-CNN detector, and links SMPL-X body models from Stage 1's `LHM/pretrained_models/human_model_files/`.
   * **Cell 2B.4**: Runs `run_stage2b_smplerx()`, verifies `inner_body.obj` & `alignment_transform.json`, and prints `report/results_summary.md`.
 
-### Stage 2C
-* **`configs/default.yaml` (updated)**: Added `sam2_dir`, `conda_root`, `sam2_model_cfg` (`configs/sam2.1/sam2.1_hiera_t.yaml`), `sam2_checkpoint_url`, `metadata_json`, and tuned SDF solver weights (`lambda_reg: 0.05`, `lambda_lap: 0.25`, `step_size: 0.35`, `target_penetration_pct: 1.0`).
-* **`src/stage2c_disentangle.py`**: Dual-mode orchestrator + isolated `--sam2-worker`:
-  * Step 1 (`_run_sam2_worker`): Runs `sam2.1_hiera_tiny.pt` in `env_sam2` under `torch.inference_mode()` + `torch.autocast("cuda", dtype=torch.float16)` (T4 adaptation) -> `outputs/stage2c_disentangle/garment_mask.png`.
-  * Step 2 (`project_mask_to_garment_mesh`): Projects `trellis_full.obj` onto `garment_mask.png` and extracts outer-garment faces -> `outputs/stage2c_disentangle/garment_layer.obj`.
-  * Step 3 (`solve_sdf_penetration`): Computes outward-oriented SDF penetration on `inner_body.obj` against `garment_layer.obj` and runs vectorized gradient descent (SDF penalty + L2 reg + differential Laplacian smoothness) until penetration `< 1.0%` -> `outputs/stage2c_disentangle/inner_body_opt.obj` + `stage2c_metadata.json` + `report/results_summary.md`.
-* **`run_pipeline.ipynb` (Cells 2C.1–2C.3)**:
-  * **Cell 2C.1**: Creates `env_sam2` (Python 3.10, `torch==2.5.1+cu121`, `torchvision==0.20.1+cu121`).
-  * **Cell 2C.2**: Clones `facebookresearch/sam2`, installs with `SAM2_BUILD_CUDA=0`, downloads `sam2.1_hiera_tiny.pt`, and verifies imports.
-  * **Cell 2C.3**: Runs `run_stage2c_disentangle()`, asserts penetration `< 1.0%`, and prints `report/results_summary.md`.
+### Stage 2C (V1 -> V2)
+* Isolated `env_sam2` (Py 3.10, PyTorch 2.5.1+cu121, `SAM2_BUILD_CUDA=0`, `fp16` autocast; Cells 2C.1–2C.3). Upgraded in V2 to 6-view white-bg `sam2.1_hiera_base_plus.pt` + MRF graph-cut partitioning + exact watertight SMPL-X Body-SDF draping.
 
 ### Stage 3
 * **`src/evaluate.py`**: Headless software orthographic renderer (`render_mesh_orthographic`, zero EGL/OpenGL issues) + full Problem Statement 1 evaluation suite:
@@ -103,7 +91,12 @@
 * **Upgrade 1 (`configs/default.yaml`, `src/stage2a_trellis.py`)**: Reduced TRELLIS decimation `simplify: 0.95 -> 0.70` (~25k–35k triangles) and bumped `texture_size: 1024 -> 2048` with `torch.cuda.OutOfMemoryError` fallback to `1024`.
 * **Upgrade 2 (`configs/default.yaml`, `src/stage2b_smplerx.py`)**: Upgraded default SMPLer-X checkpoint to `smpler_x_b32` (103M, auto-downloaded from `caizhongang/SMPLer-X` HF repo if missing, fallback to `smpler_x_s32`).
 * **Upgrade 3 (`src/stage2c_disentangle.py`)**: Auto-downloads `sam2.1_hiera_base_plus.pt` (`fp16`), renders `trellis_aligned.glb` on pure-white background from 6 azimuths (`0..300°`, `512x512`) recording exact per-pixel `face_id_buf`, projects aligned SMPL-X per-view prompts, runs SAM 2 in one batch pass, applies 8-iter sparse face-adjacency MRF smoothing + `<2%` island pruning, and partitions cleanly into UV-textured `garment_layer.glb` + `non_garment_layer.glb`.
-* **Upgrade 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Keeps `inner_body_opt.obj` 100% un-dented (`0.0 cm` body gouging). `WatertightBodySDF` computes exact Baerentzen-Aanaes angle-weighted pseudonormal signed distance against closed SMPL-X and drapes penetrating garment vertices outward (`6 mm` clearance, Laplacian + edge regularization) until exact penetration `= 0.0%` (`< 0.5%`), synced in Stage 3.
+* **Upgrade 4 (`src/stage2c_disentangle.py`, `src/evaluate.py`)**: Keeps `inner_body_opt.obj` 100% un-dented (`0.0 cm` body gouging). `WatertightBodySDF` computes exact Baerentzen-Aanaes pseudonormal SDF against SMPL-X and drapes garment outward (`6 mm` clearance) until exact penetration `= 0.0%` (`< 0.5%`), synced in Stage 3.
+
+### V2-Checkpoint 2 (Upgrades 5–7)
+* **Upgrade 5 (`src/evaluate.py`)**: Panel 6 (`3B. Full Track B`) and Row 3 metrics compose `non_garment_layer.glb` (textured face/hair/arms/legs/shoes) + draped `garment_layer.glb` + `inner_body_opt`, eliminating mannequin regression while Panel 5 still displays pristine un-dented `inner_body_opt` + isolated `garment_layer` (0°/180°).
+* **Upgrade 6 (`src/evaluate.py`)**: Upgraded `render_mesh_orthographic` with 2x SSAA (`PIL.Image.Resampling.LANCZOS`) and soft directional studio lighting (`ambient=0.72 + key=0.22 + fill=0.06` for textures).
+* **Upgrade 7 (`src/demo_garment_swap.py`, `run_pipeline.ipynb` Cell 4.2)**: Standalone 3D virtual try-on demo transferring donor `garment_layer.glb` onto target `inner_body.obj` + `non_garment_layer.glb` via SMPL-X torso/hip correspondence + watertight Body-SDF draping (`< 0.5%` pen) -> `report/garment_swap_demo.png`.
 
 ---
 
@@ -158,9 +151,13 @@
 
 ### `src/evaluate.py`
 * `_load_trimesh (L40-L52)`, `extract_foreground_mask (L55-L115)`, `_extract_mesh_appearance (L134-L164)`, `repose_tpose_arms_to_standing (L167-L220)`
-* `render_mesh_orthographic (L223-L358)` (65k face cap, Z-buffered UV rasterizer)
-* `compute_silhouette_iou (L381-L389)`, `compute_landmark_reprojection_error (L444-L451)`, `compute_multiview_identity_similarity (L477-L539)`
-* `evaluate_against_3d_gt (L542-L567)`, `_compose_disentangled_triptych (L577-L607)`, `_save_ablation_figure (L610-L657)`, `run_stage3_evaluation (L660-L963)`, `main (L966-L980)`
+* `render_mesh_orthographic (L223-L384)` (2x SSAA + studio lighting + 65k face cap)
+* `compute_silhouette_iou (L407-L415)`, `compute_landmark_reprojection_error (L470-L477)`, `compute_multiview_identity_similarity (L503-L566)`
+* `evaluate_against_3d_gt (L569-L594)`, `_compose_disentangled_triptych (L604-L634)`, `_save_ablation_figure (L637-L684)`, `run_stage3_evaluation (L687-L1012)`, `main (L1015-L1029)`
+
+### `src/demo_garment_swap.py`
+* `_discover_batch_subjects (L31-L44)`, `_torso_hip_stats (L56-L68)`, `align_donor_garment_to_target_body (L71-L101)`
+* `_compose_front_back_pair (L104-L123)`, `_save_swap_figure (L126-L168)`, `run_garment_swap_demo (L171-L345)`, `main (L348-L368)`
 
 ### `src/batch_evaluate.py`
 * `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`
