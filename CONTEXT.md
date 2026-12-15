@@ -16,9 +16,10 @@
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
 | **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 59.55% -> 0.21%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
-| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1): ready for full 11/11 rerun after Checkpoint B | **CHECKPOINT B READY FOR COLAB TEST** |
+| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1): **11/11 passed** on T4 (`14.16 GB` peak VRAM, `5.57 min/subj`, Pen `16.03% -> 0.31%`, Track B IoU `0.6605` vs LHM `0.5999`) | **COMPLETED** |
 | **Checkpoint A** | Fixes 1–4: AVIF/WebP sanitizer + log archival, Stage 2B front-lock/centering, Stage 2C SMPL-X SAM 2 prompts + non-destructive SDF solver (`subject1`: Pen 27.80% -> 0.33%, IoU 0.7534, LM Err 0.0374) | **COMPLETED** |
-| **Checkpoint B** | Fixes 5–7 + Polish: UV texture preservation (`trellis_aligned.glb`, `garment_layer.glb`), pure-NumPy UV rasterizer, posed+RGB LHM baseline, stray-island removal, 6-panel showcase (`Body | Cloth 0° & 180°`) | **READY FOR COLAB TEST** |
+| **Checkpoint B** | Fixes 5–7 + Polish: UV texture preservation (`trellis_aligned.glb`, `garment_layer.glb`), pure-NumPy Z-buffered UV rasterizer, posed+RGB LHM baseline, stray-island removal, 6-panel showcase (`Body | Cloth 0° & 180°`) | **COMPLETED** |
+| **Final Report** | 5-page rubric-aligned technical report (`report/final_report.md`) + cropped hero (`report/hero_ablation_grid.png`) & failure (`report/failure_cases_grid.png`) visual grids | **COMPLETED** |
 
 ---
 
@@ -91,6 +92,10 @@
 * **Fix 5 (UV Texture Preservation, Midpoint Subdivision & Pure-NumPy Z-Buffered UV Rasterizer)**: Stage 2B exports textured `trellis_aligned.glb`; Stage 2C projects face centroids strictly onto the full foreground person's 2D bbox inside non-dilated `garment_mask.png` (bounded neck-to-hem to eliminate hair/shoe leaks), removes `<2%` face islands, applies 1 pass of UV-preserving midpoint subdivision (`_subdivide_textured_mesh`) to prevent flat-triangle chording, and preserves 1024×1024 UV textures through in-place vertex updates; `src/evaluate.py :: render_mesh_orthographic` uses a true per-pixel float32 Z-buffer + barycentric UV/vertex-color rasterizer.
 * **Fix 6 (Fair Apples-to-Apples LHM Baseline)**: Stage 1 parses 3DGS SH DC RGB (`_extract_3dgs_rgb_colors`) directly from binary/ASCII PLY, persists `baseline_mesh_colors.npy` + `baseline_mesh.glb`; Stage 3 lowers LHM T-pose arms (`repose_tpose_arms_to_standing`) and matches Panel 3 title dynamically to RGB availability.
 * **Fix 7 (6-Panel Showcase)**: `_compose_disentangled_triptych` + `_save_ablation_figure` (`gridspec` width ratios `[1, 1, 1, 1, 1.85, 1]`) render un-squished 1:1 panels: (1) Input RGB, (2) SAM 2 Garment Mask, (3) Baseline LHM Posed (& RGB), (4) Before SDF Fix (Textured), (5) 3A Disentangled Layers (`Body | Cloth 0° | Cloth 180°`), (6) 3B Full Track B Composed (Textured, `< 1.0%` pen).
+
+### Final Report & Visual Deliverables
+* **`report/final_report.md`**: 5-page technical report structured around Problem Statement 1 rubric weights—Sections 1–2 (Baseline & 4-Env Multi-Conda Systems Engineering, 20%), Section 3 (Explicit LaTeX Mathematical Formulation for SMPL-X alignment, SAM 2 prompting/projection, and non-destructive SDF solver, 35%), Section 4 ($N=11$ Quantitative Ablations, hero grid, and explicit failure diagnosis of `subject3`, `subject4`, and `subject2`, 25%), Section 5 (Reproducibility & Modular Code Architecture, 20%), and Appendix A (full 11-row `batch_ablation_grid.png`).
+* **`report/hero_ablation_grid.png`** (`3541x3190`) & **`report/failure_cases_grid.png`** (`3541x1276`): Cropped, left-labeled visual grids extracted from `report/batch_ablation_grid.png` (`subject1, 5, 8, 9, 11` hero rows; `subject3, 4` failure rows).
 
 ---
 
