@@ -125,7 +125,7 @@
 * `load_config (L41-L50)`, `ensure_dir (L53-L57)`, `_try_import_torch (L60-L67)`
 * `get_gpu_vram_stats (L70-L93)`, `clear_gpu_memory (L96-L103)`
 * `StageProfiler (L106-L179)`, `update_results_markdown (L223-L288)`, `run_with_diagnostics (L334-L375)`, `run_streamed (L378-L407)`
-* `load_rgb_image_safe (L410-L475)`, `save_sanitized_image (L478-L492)` — AVIF/WebP/EXIF-safe RGB image decoder (`PIL` + `ffmpeg` fallback + `<=1280px` cap).
+* `load_rgb_image_safe (L410-L475)`, `save_sanitized_image (L478-L492)`, `free_colab_disk_cache (L495-L528)` — AVIF/WebP-safe decoder + Colab pip/conda/tmp cache cleaner (`PIP_NO_CACHE_DIR=1`).
 
 ### `src/stage1_baseline_lhm.py`
 * `SubprocessVRAMMonitor (L39-L88)`, `resolve_input_image (L91-L115)`, `build_isolated_env (L118-L133)`
