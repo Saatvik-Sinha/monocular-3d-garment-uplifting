@@ -1,4 +1,6 @@
 {
+  "synced_from_v2_markdown": true,
+  "updated_utc": "2026-12-16 20:22 UTC",
   "completed_count": 11,
   "failed_count": 0,
   "completed_subjects": [
@@ -18,149 +20,150 @@
   "aggregate": {
     "v1": {
       "silhouette_iou": {
-        "mean": 0.5999,
-        "std": 0.0617,
-        "min": 0.4382,
-        "max": 0.6897
+        "mean": 0.5569,
+        "std": 0.0771,
+        "min": 0.3871,
+        "max": 0.639
       },
       "landmark_err": {
-        "mean": 0.0828,
-        "std": 0.0393,
-        "min": 0.0137,
-        "max": 0.155
+        "mean": 0.1166,
+        "std": 0.0607,
+        "min": null,
+        "max": null
       },
       "identity_sim": {
-        "mean": 0.5818,
-        "std": 0.1145,
-        "min": 0.3293,
-        "max": 0.7124
+        "mean": 0.5729,
+        "std": 0.1259,
+        "min": null,
+        "max": null
       },
       "peak_vram_gb": {
-        "mean": 14.1568,
-        "std": 0.0006,
-        "min": 14.155,
-        "max": 14.157
+        "mean": null,
+        "std": null,
+        "min": 14.15,
+        "max": 14.16
       },
       "runtime_min": {
-        "mean": 2.0523,
-        "std": 0.0177,
-        "min": 2.023,
-        "max": 2.073
+        "mean": 1.99,
+        "std": 0.02,
+        "min": null,
+        "max": null
       }
     },
     "v2": {
       "silhouette_iou": {
-        "mean": 0.7197,
-        "std": 0.1352,
-        "min": 0.3697,
-        "max": 0.8339
+        "mean": 0.7033,
+        "std": 0.1663,
+        "min": null,
+        "max": null
       },
       "landmark_err": {
-        "mean": 0.0482,
-        "std": 0.0361,
-        "min": 0.0171,
-        "max": 0.1211
+        "mean": 0.0798,
+        "std": 0.0707,
+        "min": null,
+        "max": null
       },
       "identity_sim": {
-        "mean": 0.6374,
-        "std": 0.1188,
-        "min": 0.3484,
-        "max": 0.7605
+        "mean": 0.6415,
+        "std": 0.1473,
+        "min": null,
+        "max": null
       },
       "penetration_rate_pct": {
-        "mean": 16.033,
-        "std": 7.4258,
-        "min": 6.721,
-        "max": 27.752
+        "mean": 22.15,
+        "std": 10.59,
+        "min": 5.66,
+        "max": 37.19
       },
       "peak_vram_gb": {
-        "mean": 10.9098,
-        "std": 0.3846,
-        "min": 10.632,
-        "max": 12.101
+        "mean": null,
+        "std": null,
+        "min": null,
+        "max": 12.45
       },
       "runtime_min": {
-        "mean": 3.1035,
-        "std": 0.0704,
-        "min": 3.045,
-        "max": 3.316
+        "mean": 4.23,
+        "std": 0.41,
+        "min": null,
+        "max": null
       }
     },
     "v3": {
       "silhouette_iou": {
-        "mean": 0.6605,
-        "std": 0.1252,
-        "min": 0.3263,
-        "max": 0.815
+        "mean": 0.6989,
+        "std": 0.1622,
+        "min": 0.4288,
+        "max": 0.896
       },
       "landmark_err": {
-        "mean": 0.0672,
-        "std": 0.0444,
-        "min": 0.0161,
-        "max": 0.1708
+        "mean": 0.0813,
+        "std": 0.072,
+        "min": 0.0116,
+        "max": 0.2373
       },
       "identity_sim": {
-        "mean": 0.6047,
-        "std": 0.1075,
-        "min": 0.3182,
-        "max": 0.7525
+        "mean": 0.6377,
+        "std": 0.1534,
+        "min": 0.2989,
+        "max": 0.8148
       },
       "penetration_rate_pct": {
-        "mean": 0.3082,
-        "std": 0.0573,
-        "min": 0.21,
-        "max": 0.391
+        "mean": 0.01,
+        "std": 0.02,
+        "min": 0.0,
+        "max": 0.08
       },
       "peak_vram_gb": {
-        "mean": 10.9098,
-        "std": 0.3846,
-        "min": 10.632,
-        "max": 12.101
+        "mean": null,
+        "std": null,
+        "min": null,
+        "max": 12.45
       },
       "runtime_min": {
-        "mean": 3.513,
-        "std": 0.0983,
-        "min": 3.396,
-        "max": 3.734
+        "mean": 5.36,
+        "std": 0.66,
+        "min": null,
+        "max": null
       }
     },
-    "overall_peak_vram_gb": 14.157,
-    "mean_total_runtime_min": 5.5655
+    "overall_peak_vram_gb": 14.16,
+    "mean_total_runtime_min": 7.34,
+    "subjects_zero_penetration": 9
   },
   "per_subject": {
     "subject1": {
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject1.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.6366,
-          "landmark_err": 0.0648,
-          "identity_sim": 0.5838,
+          "silhouette_iou": 0.6368,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.023
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.8091,
-          "landmark_err": 0.0265,
-          "identity_sim": 0.6998,
-          "penetration_rate_pct": 27.752,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.107
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 18.43,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.7356,
-          "landmark_err": 0.0438,
-          "identity_sim": 0.6161,
-          "penetration_rate_pct": 0.334,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.488
+          "silhouette_iou": 0.8421,
+          "landmark_err": 0.0354,
+          "identity_sim": 0.7502,
+          "penetration_rate_pct": 0.04,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.511,
+        "total_pipeline_runtime_min": 7.15,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -172,35 +175,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject2.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.6073,
-          "landmark_err": 0.1048,
-          "identity_sim": 0.4706,
+          "silhouette_iou": 0.6155,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.041
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.7477,
-          "landmark_err": 0.0742,
-          "identity_sim": 0.5171,
-          "penetration_rate_pct": 17.594,
-          "peak_vram_gb": 12.101,
-          "runtime_min": 3.045
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 9.16,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.6566,
-          "landmark_err": 0.0893,
-          "identity_sim": 0.5112,
-          "penetration_rate_pct": 0.21,
-          "peak_vram_gb": 12.101,
-          "runtime_min": 3.534
+          "silhouette_iou": 0.7382,
+          "landmark_err": 0.0463,
+          "identity_sim": 0.4968,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.575,
+        "total_pipeline_runtime_min": 7.2,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -212,35 +215,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject3.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.4382,
-          "landmark_err": 0.1047,
-          "identity_sim": 0.6341,
+          "silhouette_iou": 0.4367,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.063
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.3697,
-          "landmark_err": 0.1211,
-          "identity_sim": 0.6399,
-          "penetration_rate_pct": 8.076,
-          "peak_vram_gb": 10.739,
-          "runtime_min": 3.098
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 5.66,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.3263,
-          "landmark_err": 0.1157,
-          "identity_sim": 0.5812,
-          "penetration_rate_pct": 0.344,
-          "peak_vram_gb": 10.739,
-          "runtime_min": 3.485
+          "silhouette_iou": 0.4288,
+          "landmark_err": 0.2373,
+          "identity_sim": 0.5543,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.548,
+        "total_pipeline_runtime_min": 7.07,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -252,35 +255,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject4.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.5729,
-          "landmark_err": 0.0932,
-          "identity_sim": 0.3293,
+          "silhouette_iou": 0.3871,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.155,
-          "runtime_min": 2.027
+          "peak_vram_gb": 14.15,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.5923,
-          "landmark_err": 0.1151,
-          "identity_sim": 0.3484,
-          "penetration_rate_pct": 6.721,
-          "peak_vram_gb": 10.706,
-          "runtime_min": 3.092
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 23.73,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.5331,
-          "landmark_err": 0.1708,
-          "identity_sim": 0.3182,
-          "penetration_rate_pct": 0.391,
-          "peak_vram_gb": 10.706,
-          "runtime_min": 3.469
+          "silhouette_iou": 0.43,
+          "landmark_err": 0.1989,
+          "identity_sim": 0.2989,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.155,
+        "peak_overall_vram_gb": 14.15,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.496,
+        "total_pipeline_runtime_min": 7.9,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -292,35 +295,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject5.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.6897,
-          "landmark_err": 0.0462,
-          "identity_sim": 0.5586,
+          "silhouette_iou": 0.5295,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.045
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.7533,
-          "landmark_err": 0.0268,
-          "identity_sim": 0.6145,
-          "penetration_rate_pct": 9.251,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.064
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 13.27,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.7481,
-          "landmark_err": 0.0389,
-          "identity_sim": 0.6027,
-          "penetration_rate_pct": 0.258,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.43
+          "silhouette_iou": 0.5864,
+          "landmark_err": 0.1054,
+          "identity_sim": 0.5291,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.475,
+        "total_pipeline_runtime_min": 7.08,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -332,35 +335,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject6.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.5674,
-          "landmark_err": 0.155,
-          "identity_sim": 0.5812,
+          "silhouette_iou": 0.5417,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.035
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.6162,
-          "landmark_err": 0.0365,
-          "identity_sim": 0.5526,
-          "penetration_rate_pct": 27.418,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.316
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 12.3,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.6539,
-          "landmark_err": 0.0994,
-          "identity_sim": 0.6677,
-          "penetration_rate_pct": 0.258,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.734
+          "silhouette_iou": 0.6014,
+          "landmark_err": 0.1111,
+          "identity_sim": 0.5734,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.769,
+        "total_pipeline_runtime_min": 9.33,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -372,35 +375,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject7.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.5936,
-          "landmark_err": 0.0137,
-          "identity_sim": 0.4668,
+          "silhouette_iou": 0.5516,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.066
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.83,
-          "landmark_err": 0.0212,
-          "identity_sim": 0.6907,
-          "penetration_rate_pct": 11.704,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.111
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 37.19,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.6842,
-          "landmark_err": 0.0424,
-          "identity_sim": 0.6425,
-          "penetration_rate_pct": 0.382,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.513
+          "silhouette_iou": 0.8065,
+          "landmark_err": 0.0288,
+          "identity_sim": 0.68,
+          "penetration_rate_pct": 0.08,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.579,
+        "total_pipeline_runtime_min": 6.94,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -412,35 +415,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject8.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.656,
-          "landmark_err": 0.0521,
-          "identity_sim": 0.7094,
+          "silhouette_iou": 0.5932,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.073
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.7638,
-          "landmark_err": 0.0208,
-          "identity_sim": 0.7605,
-          "penetration_rate_pct": 11.618,
-          "peak_vram_gb": 10.706,
-          "runtime_min": 3.052
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 28.59,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.7214,
-          "landmark_err": 0.0428,
-          "identity_sim": 0.7525,
-          "penetration_rate_pct": 0.239,
-          "peak_vram_gb": 10.706,
-          "runtime_min": 3.422
+          "silhouette_iou": 0.6535,
+          "landmark_err": 0.0684,
+          "identity_sim": 0.7919,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.496,
+        "total_pipeline_runtime_min": 6.97,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -452,35 +455,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject9.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.6358,
-          "landmark_err": 0.0982,
-          "identity_sim": 0.6663,
+          "silhouette_iou": 0.639,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.066
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.8287,
-          "landmark_err": 0.0356,
-          "identity_sim": 0.7437,
-          "penetration_rate_pct": 25.842,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.084
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 34.91,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.815,
-          "landmark_err": 0.0256,
-          "identity_sim": 0.6804,
-          "penetration_rate_pct": 0.296,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.67
+          "silhouette_iou": 0.8668,
+          "landmark_err": 0.0327,
+          "identity_sim": 0.8148,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.737,
+        "total_pipeline_runtime_min": 7.02,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -492,35 +495,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject10.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.5994,
-          "landmark_err": 0.1281,
-          "identity_sim": 0.7124,
+          "silhouette_iou": 0.5965,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.063
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.8339,
-          "landmark_err": 0.0353,
-          "identity_sim": 0.7529,
-          "penetration_rate_pct": 16.821,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.098
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 25.64,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.7117,
-          "landmark_err": 0.0542,
-          "identity_sim": 0.6317,
-          "penetration_rate_pct": 0.325,
-          "peak_vram_gb": 10.854,
-          "runtime_min": 3.502
+          "silhouette_iou": 0.896,
+          "landmark_err": 0.0116,
+          "identity_sim": 0.7466,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.565,
+        "total_pipeline_runtime_min": 7.11,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true
@@ -532,35 +535,35 @@
       "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject11.jpg",
       "ablation": {
         "1_baseline_lhm_mini": {
-          "silhouette_iou": 0.6025,
-          "landmark_err": 0.05,
-          "identity_sim": 0.6874,
+          "silhouette_iou": 0.5978,
+          "landmark_err": null,
+          "identity_sim": null,
           "penetration_rate_pct": null,
-          "peak_vram_gb": 14.157,
-          "runtime_min": 2.073
+          "peak_vram_gb": 14.16,
+          "runtime_min": null
         },
         "2_trellis_smplerx_before_fix": {
-          "silhouette_iou": 0.7717,
-          "landmark_err": 0.0171,
-          "identity_sim": 0.6916,
-          "penetration_rate_pct": 13.566,
-          "peak_vram_gb": 10.632,
-          "runtime_min": 3.071
+          "silhouette_iou": null,
+          "landmark_err": null,
+          "identity_sim": null,
+          "penetration_rate_pct": 34.77,
+          "peak_vram_gb": null,
+          "runtime_min": null
         },
         "3_full_track_b_sdf_fix": {
-          "silhouette_iou": 0.6801,
-          "landmark_err": 0.0161,
-          "identity_sim": 0.6476,
-          "penetration_rate_pct": 0.353,
-          "peak_vram_gb": 10.632,
-          "runtime_min": 3.396
+          "silhouette_iou": 0.8381,
+          "landmark_err": 0.0182,
+          "identity_sim": 0.779,
+          "penetration_rate_pct": 0.0,
+          "peak_vram_gb": null,
+          "runtime_min": null
         }
       },
       "budgets": {
-        "peak_overall_vram_gb": 14.157,
+        "peak_overall_vram_gb": 14.16,
         "vram_cap_gb": 15.0,
         "vram_within_budget": true,
-        "total_pipeline_runtime_min": 5.469,
+        "total_pipeline_runtime_min": 7.0,
         "runtime_budget_min": 20.0,
         "runtime_within_budget": true,
         "penetration_below_1pct": true

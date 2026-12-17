@@ -1,36 +1,76 @@
 {
-  "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject11.jpg",
+  "synced_from_v2_markdown": true,
+  "updated_utc": "2026-12-16 18:48 UTC",
+  "input_image": "/content/monocular-3d-garment-uplifting/data/input/subject1.jpg",
+  "stage_execution_log": {
+    "stage0_smoke_test": {
+      "status": "PASSED",
+      "peak_vram_gb": 0.002,
+      "runtime_sec": 0.36,
+      "notes": "Device=Tesla T4; scaffold & utils verified"
+    },
+    "stage1_lhm_mini": {
+      "status": "PASSED",
+      "peak_vram_gb": 14.153,
+      "runtime_sec": 178.44,
+      "notes": "model=LHM-MINI; V=11,076, F=22,068; out=outputs/stage1_lhm/baseline_mesh.obj"
+    },
+    "stage2a_trellis": {
+      "status": "PASSED",
+      "peak_vram_gb": 10.009,
+      "runtime_sec": 241.96,
+      "notes": "ckpt=microsoft/TRELLIS-image-large; V=20,956, F=34,434; out=outputs/stage2a_trellis/trellis_full.obj"
+    },
+    "stage2b_smplerx": {
+      "status": "PASSED",
+      "peak_vram_gb": 11.097,
+      "runtime_sec": 44.47,
+      "notes": "model=smpler_x_b32; V=10,475, F=20,908; IoU=0.742, chamfer=0.0293"
+    },
+    "stage2c_disentangle": {
+      "status": "PASSED",
+      "peak_vram_gb": 1.122,
+      "runtime_sec": 56.59,
+      "notes": "ckpt=sam2.1_hiera_base_plus.pt; mv=6v; garment_F=10,252; pen: 13.07% -> 0.00% (body_disp=0.00cm)"
+    },
+    "stage3_eval": {
+      "status": "PASSED",
+      "peak_vram_gb": 0.048,
+      "runtime_sec": 71.45,
+      "notes": "Total=8.69m (<20m); PeakVRAM=14.15GB (<=15GB); Pen=13.07%->0.00%"
+    }
+  },
   "ablation": {
     "1_baseline_lhm_mini": {
-      "silhouette_iou": 0.6025,
-      "landmark_err": 0.05,
-      "identity_sim": 0.6874,
+      "silhouette_iou": 0.6365,
+      "landmark_err": 0.0644,
+      "identity_sim": 0.581,
       "penetration_rate_pct": null,
-      "peak_vram_gb": 14.157,
-      "runtime_min": 2.073
+      "peak_vram_gb": 14.15,
+      "runtime_min": 2.97
     },
     "2_trellis_smplerx_before_fix": {
-      "silhouette_iou": 0.7717,
-      "landmark_err": 0.0171,
-      "identity_sim": 0.6916,
-      "penetration_rate_pct": 13.566,
-      "peak_vram_gb": 10.632,
-      "runtime_min": 3.071
+      "silhouette_iou": 0.8343,
+      "landmark_err": 0.0326,
+      "identity_sim": 0.7379,
+      "penetration_rate_pct": 13.07,
+      "peak_vram_gb": 11.1,
+      "runtime_min": 4.77
     },
     "3_full_track_b_sdf_fix": {
-      "silhouette_iou": 0.6801,
-      "landmark_err": 0.0161,
-      "identity_sim": 0.6476,
-      "penetration_rate_pct": 0.353,
-      "peak_vram_gb": 10.632,
-      "runtime_min": 3.396
+      "silhouette_iou": 0.8296,
+      "landmark_err": 0.0376,
+      "identity_sim": 0.76,
+      "penetration_rate_pct": 0.0,
+      "peak_vram_gb": 11.1,
+      "runtime_min": 5.72
     }
   },
   "budgets": {
-    "peak_overall_vram_gb": 14.157,
+    "peak_overall_vram_gb": 14.15,
     "vram_cap_gb": 15.0,
     "vram_within_budget": true,
-    "total_pipeline_runtime_min": 5.469,
+    "total_pipeline_runtime_min": 8.69,
     "runtime_budget_min": 20.0,
     "runtime_within_budget": true,
     "penetration_below_1pct": true

@@ -16,12 +16,12 @@
 | **Stage 2B** | Inner Body Prior — SMPLer-X (`smpler_x_s32`) + alignment -> `outputs/stage2b_smplerx/inner_body.obj` (10.74 GB VRAM, 19.5s, V=10,475, F=20,908, IoU=0.560) | **COMPLETED** |
 | **Stage 2C** | Garment Disentanglement — SAM 2 (`sam2.1_hiera_tiny.pt`, `fp16`) + 2D->3D projection + SDF solver (`52.63% -> 0.47% < 1.0%`, 0.88 GB VRAM, 12.3s) | **COMPLETED** |
 | **Stage 3** | Evaluation (`src/evaluate.py`) & 3-row Ablation Table in `report/results_summary.md` + `report/ablation_renders.png` (Pen: 59.55% -> 0.21%, Peak VRAM: 14.15 GB, Total: 4.64 min) | **COMPLETED** |
-| **Batch** | Multi-Subject Benchmark (`src/batch_evaluate.py`, Cell 4.1): **11/11 passed** on T4 (`14.16 GB` peak VRAM, `5.57 min/subj`, Pen `16.03% -> 0.31%`, Track B IoU `0.6605` vs LHM `0.5999`) | **COMPLETED** |
+| **Batch** | Multi-Subject V2 Benchmark (`src/batch_evaluate.py`, Cell 4.1): **11/11 passed** on T4 (`14.16 GB` peak VRAM, `7.34 min/subj`, Pen `22.15% -> 0.01%`, 9/11 at `0.00%`, Track B IoU `0.6989` vs LHM `0.5569`) | **COMPLETED** |
 | **Checkpoint A** | Fixes 1–4: AVIF/WebP sanitizer + log archival, Stage 2B front-lock/centering, Stage 2C SMPL-X SAM 2 prompts + non-destructive SDF solver (`subject1`: Pen 27.80% -> 0.33%, IoU 0.7534, LM Err 0.0374) | **COMPLETED** |
 | **Checkpoint B** | Fixes 5–7 + Polish: UV texture preservation (`trellis_aligned.glb`, `garment_layer.glb`), pure-NumPy Z-buffered UV rasterizer, posed+RGB LHM baseline, stray-island removal, 6-panel showcase (`Body | Cloth 0° & 180°`) | **COMPLETED** |
-| **Final Report** | 5-page rubric-aligned technical report (`report/final_report.md`) + Appendix A + cropped hero & failure visual grids | **COMPLETED** |
+| **Final Report** | V2 5-page rubric-aligned report (`report/final_report.md`) + Appendix A + synced V2 JSONs (`eval_metrics.json`, `batch_summary.json`) + V2 cropped hero/failure grids | **COMPLETED** |
 | **V2-Checkpoint 1** | Upgrades 1–4: TRELLIS `simplify=0.70`/`tex=2048` (OOM->1024), `smpler_x_b32`, 6-view white-bg `sam2.1_hiera_base_plus` + MRF graph-cut, exact watertight Body-SDF draping (`0.0 cm` body gouging, `<0.5%` pen) | **COMPLETED** |
-| **V2-Checkpoint 2** | Upgrades 5–7: Full textured composition in Panel 6 (`non_garment` + draped `garment`), 2x SSAA + studio lighting in `evaluate.py`, standalone virtual try-on demo (`src/demo_garment_swap.py` + Cell 4.2) | **READY FOR COLAB TEST** |
+| **V2-Checkpoint 2** | Upgrades 5–7: Full textured composition in Panel 6, 2x SSAA + studio lighting, 11/11 V2 batch PASSED (`IoU 0.6989` vs LHM `0.5569`, `Pen 0.01%`), polished 2-row virtual try-on (`src/demo_garment_swap.py` + Cell 4.2) | **CELL 4.2 READY FOR COLAB TEST** |
 
 ---
 
@@ -83,9 +83,10 @@
 * **Fix 6 (Fair Apples-to-Apples LHM Baseline)**: Stage 1 parses 3DGS SH DC RGB (`_extract_3dgs_rgb_colors`) directly from binary/ASCII PLY, persists `baseline_mesh_colors.npy` + `baseline_mesh.glb`; Stage 3 lowers LHM T-pose arms (`repose_tpose_arms_to_standing`) and matches Panel 3 title dynamically to RGB availability.
 * **Fix 7 (6-Panel Showcase)**: `_compose_disentangled_triptych` + `_save_ablation_figure` (`gridspec` width ratios `[1, 1, 1, 1, 1.85, 1]`) render un-squished 1:1 panels: (1) Input RGB, (2) SAM 2 Garment Mask, (3) Baseline LHM Posed (& RGB), (4) Before SDF Fix (Textured), (5) 3A Disentangled Layers (`Body | Cloth 0° | Cloth 180°`), (6) 3B Full Track B Composed (Textured, `< 1.0%` pen).
 
-### Final Report & Visual Deliverables
-* **`report/final_report.md`**: 5-page technical report structured around Problem Statement 1 rubric weights—Sections 1–2 (Baseline & 4-Env Multi-Conda Systems Engineering, 20%), Section 3 (Explicit LaTeX Mathematical Formulation for SMPL-X alignment, SAM 2 prompting/projection, and non-destructive SDF solver, 35%), Section 4 ($N=11$ Quantitative Ablations, hero grid, and explicit failure diagnosis of `subject3`, `subject4`, and `subject2`, 25%), Section 5 (Reproducibility & Modular Code Architecture, 20%), and Appendix A (full 11-row `batch_ablation_grid.png`).
-* **`report/hero_ablation_grid.png`** (`3541x3190`) & **`report/failure_cases_grid.png`** (`3541x1276`): Cropped, left-labeled visual grids extracted from `report/batch_ablation_grid.png` (`subject1, 5, 8, 9, 11` hero rows; `subject3, 4` failure rows).
+### Final Report & Visual Deliverables (V2 Synced)
+* **`report/final_report.md`**: V2 5-page technical report structured around Problem Statement 1 rubric weights—Sections 1–2 (LHM-MINI baseline & 4-Env Multi-Conda Systems Engineering, 20%), Section 3 (Explicit LaTeX Formulation for SMPLer-X `b32` alignment, 6-view white-bg SAM 2 `B+` + MRF partitioning, and exact watertight SMPL-X Body-SDF draping, 35%), Section 4 (V2 $N=11$ Quantitative Ablations, V1-vs-V2 ablation, hero grid, and failure analysis on `subject3, 4, 6`, 25%), Section 5 (Reproducibility & Code, 20%), and Appendix A (full 11-row V2 `batch_ablation_grid.png`).
+* **`report/eval_metrics.json`** & **`report/batch_summary.json`**: Synced strictly to V2 `results_summary.md` (`subject1`: IoU `0.8296`, Pen `0.00%`) and `batch_results_summary.md` ($N=11$: IoU `0.6989`, Pen `0.01%`, `7.34 min/subj`), with unrecorded granular fields set to `null`.
+* **`src/build_report_figures.py`**: Pure-PIL CPU builder generating V2 **`report/hero_ablation_grid.png`** (`3641x3190`, `subject1, 7, 9, 10, 11`) and **`report/failure_cases_grid.png`** (`3641x1915`, `subject3, 4, 6`).
 
 ### V2-Checkpoint 1 (Upgrades 1–4)
 * **Upgrade 1 (`configs/default.yaml`, `src/stage2a_trellis.py`)**: Reduced TRELLIS decimation `simplify: 0.95 -> 0.70` (~25k–35k triangles) and bumped `texture_size: 1024 -> 2048` with `torch.cuda.OutOfMemoryError` fallback to `1024`.
@@ -96,7 +97,7 @@
 ### V2-Checkpoint 2 (Upgrades 5–7)
 * **Upgrade 5 (`src/evaluate.py`)**: Panel 6 (`3B. Full Track B`) and Row 3 metrics compose `non_garment_layer.glb` (textured face/hair/arms/legs/shoes) + draped `garment_layer.glb` + `inner_body_opt`, eliminating mannequin regression while Panel 5 still displays pristine un-dented `inner_body_opt` + isolated `garment_layer` (0°/180°).
 * **Upgrade 6 (`src/evaluate.py`)**: Upgraded `render_mesh_orthographic` with 2x SSAA (`PIL.Image.Resampling.LANCZOS`) and soft directional studio lighting (`ambient=0.72 + key=0.22 + fill=0.06` for textures).
-* **Upgrade 7 (`src/demo_garment_swap.py`, `run_pipeline.ipynb` Cell 4.2)**: Standalone 3D virtual try-on demo transferring donor `garment_layer.glb` onto target `inner_body.obj` + `non_garment_layer.glb` via SMPL-X torso/hip correspondence + watertight Body-SDF draping (`< 0.5%` pen) -> `report/garment_swap_demo.png`.
+* **Upgrade 7 (`src/demo_garment_swap.py`, `run_pipeline.ipynb` Cell 4.2)**: Standalone 2-row 3D virtual try-on (`subject1->subject7` & `subject8->subject11`) with 3D mesh-graph topological hole filling on donor `trellis_aligned.glb`, target clothing stripping (head/hair + feet/shoes + pristine `inner_body.obj`), full 3D per-axis fit (+8% X/Z ease), and watertight Body-SDF draping (`tau=7mm`, `Pen=0.00%`) -> `report/garment_swap_demo.png`.
 
 ---
 
@@ -156,8 +157,9 @@
 * `evaluate_against_3d_gt (L569-L594)`, `_compose_disentangled_triptych (L604-L634)`, `_save_ablation_figure (L637-L684)`, `run_stage3_evaluation (L687-L1012)`, `main (L1015-L1029)`
 
 ### `src/demo_garment_swap.py`
-* `_discover_batch_subjects (L31-L44)`, `_torso_hip_stats (L56-L68)`, `align_donor_garment_to_target_body (L71-L101)`
-* `_compose_front_back_pair (L104-L123)`, `_save_swap_figure (L126-L168)`, `run_garment_swap_demo (L171-L345)`, `main (L348-L368)`
+* `_discover_batch_subjects (L39-L52)`, `_extract_hole_filled_donor_garment (L64-L193)`, `_filter_target_head_and_feet (L196-L222)`
+* `_torso_pelvis_bounds (L225-L241)`, `align_donor_garment_to_target_body (L244-L287)`, `_compose_front_back_pair (L290-L306)`
+* `_save_multi_swap_figure (L309-L348)`, `_run_single_swap_pair (L351-L468)`, `run_garment_swap_demo (L471-L550)`, `main (L553-L584)`
 
 ### `src/batch_evaluate.py`
 * `_natural_sort_key (L40-L43)`, `list_input_subjects (L46-L72)`, `_archive_subject_outputs (L75-L102)`, `_archive_stage_logs (L105-L116)`
