@@ -492,3 +492,39 @@ def save_sanitized_image(
     return dst
 
 
+def free_colab_disk_cache(conda_root: str | Path = "/content/miniconda3") -> float:
+    """Purge dead pip/conda/tmp build caches on Colab to prevent overlayfs Errno 5 disk-full.
+
+    Never deletes installed Conda environments or downloaded model checkpoints.
+    Returns free disk space on ``/`` in GB.
+    """
+    import glob
+    import shutil
+    import subprocess
+
+    for pattern in ("/root/.cache/pip", "/tmp/pip-*", "/tmp/extensions"):
+        for path_str in glob.glob(pattern):
+            try:
+                p = Path(path_str)
+                if p.is_dir():
+                    shutil.rmtree(p, ignore_errors=True)
+                elif p.is_file():
+                    p.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+    conda_bin = Path(conda_root) / "bin" / "conda"
+    if conda_bin.is_file():
+        subprocess.run(
+            [str(conda_bin), "clean", "-a", "-y"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+    free_gb = shutil.disk_usage("/").free / (1024 ** 3)
+    print(f"[Disk Cache Cleanup] Purged pip/conda/tmp caches | Free disk on /: {free_gb:.1f} GB")
+    return round(free_gb, 2)
+
+
+

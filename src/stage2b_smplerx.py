@@ -719,6 +719,57 @@ def run_stage2b_smplerx(
         print("[Stage 2B] Pinning yapf==0.40.1 in smplerx env for mmcv-full==1.7.1 compatibility...")
         subprocess.run(["pip", "install", "-q", "yapf==0.40.1"], env=sub_env, check=True)
 
+    # Ensure requested SMPLer-X checkpoint (default smpler_x_b32.pth.tar) exists;
+    # auto-download from HuggingFace if missing, with clean fallback to smpler_x_s32.
+    pretrained_dir = ensure_dir(resolved_smplerx_dir / "pretrained_models")
+    active_model_name = str(stage_cfg["model_name"])
+    active_checkpoint = str(stage_cfg["checkpoint"])
+    ckpt_path = pretrained_dir / active_checkpoint
+    if not ckpt_path.is_file():
+        print(f"[Stage 2B] Checkpoint {active_checkpoint} missing; auto-downloading from HuggingFace...")
+        hf_repo = str(stage_cfg.get("hf_repo_id", "caizhongang/SMPLer-X"))
+        dl_ckpt_script = (
+            "from huggingface_hub import hf_hub_download; "
+            "import shutil, sys; "
+            "hf_repo, ckpt_name, dst = sys.argv[1], sys.argv[2], sys.argv[3]; "
+            "candidates = ["
+            "(hf_repo, ckpt_name), "
+            "(hf_repo, f'pretrained_models/{ckpt_name}'), "
+            "('camenduru/SMPLer-X', ckpt_name), "
+            "('camenduru/SMPLer-X', f'pretrained_models/{ckpt_name}')"
+            "]; "
+            "ok = False\n"
+            "for repo, fn in candidates:\n"
+            "    try:\n"
+            "        p = hf_hub_download(repo_id=repo, filename=fn)\n"
+            "        shutil.copy2(p, dst)\n"
+            "        print(f'[Stage 2B] Downloaded {repo}/{fn} -> {dst}')\n"
+            "        ok = True\n"
+            "        break\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "if not ok:\n"
+            "    sys.exit(1)\n"
+        )
+        dl_res = subprocess.run(
+            ["python", "-c", dl_ckpt_script, hf_repo, active_checkpoint, str(ckpt_path)],
+            env=sub_env,
+        )
+        if dl_res.returncode != 0 or not ckpt_path.is_file():
+            fb_model = str(stage_cfg.get("fallback_model_name", "smpler_x_s32"))
+            fb_ckpt = str(stage_cfg.get("fallback_checkpoint", "smpler_x_s32.pth.tar"))
+            if (pretrained_dir / fb_ckpt).is_file():
+                print(
+                    f"[Stage 2B] WARNING: Failed to download {active_checkpoint}; "
+                    f"falling back to local {fb_model} ({fb_ckpt})."
+                )
+                active_model_name = fb_model
+                active_checkpoint = fb_ckpt
+            else:
+                raise FileNotFoundError(
+                    f"Could not download {active_checkpoint} and fallback {fb_ckpt} not found in {pretrained_dir}."
+                )
+
     cmd = [
         "python",
         "inference.py",
@@ -727,7 +778,7 @@ def run_stage2b_smplerx(
         "--exp_name",
         "output/demo_stage2b",
         "--pretrained_model",
-        str(stage_cfg["model_name"]),
+        active_model_name,
         "--agora_benchmark",
         "agora_model",
         "--img_path",
@@ -803,8 +854,8 @@ def run_stage2b_smplerx(
 
     metadata: Dict[str, Any] = {
         "stage": "Stage 2B (SMPLer-X Inner Body + Alignment)",
-        "model_name": stage_cfg["model_name"],
-        "checkpoint": stage_cfg["checkpoint"],
+        "model_name": active_model_name,
+        "checkpoint": active_checkpoint,
         "input_image": str(resolved_input),
         "trellis_target": str(resolved_trellis_obj),
         "raw_smplx_mesh": str(raw_smplx_out),
@@ -820,7 +871,7 @@ def run_stage2b_smplerx(
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
     notes = (
-        f"model={stage_cfg['model_name']}; V={align_stats['num_vertices']:,}, "
+        f"model={active_model_name}; V={align_stats['num_vertices']:,}, "
         f"F={align_stats['num_faces']:,}; IoU={align_stats['final_bbox_iou']:.3f}, "
         f"chamfer={align_stats['final_chamfer']:.4f}"
     )

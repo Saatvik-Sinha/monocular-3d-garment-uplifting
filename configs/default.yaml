@@ -54,8 +54,9 @@ stage2a_trellis:
   spconv_algo: "native"
   use_flash_attn: false
   seed: 1
-  simplify: 0.95
-  texture_size: 1024
+  simplify: 0.70
+  texture_size: 2048
+  fallback_texture_size: 1024
   output_glb: "outputs/stage2a_trellis/trellis_full.glb"
   output_obj: "outputs/stage2a_trellis/trellis_full.obj"
   output_ply: "outputs/stage2a_trellis/sample.ply"
@@ -66,10 +67,12 @@ stage2b_smplerx:
   hf_repo_id: "caizhongang/SMPLer-X"
   smplerx_dir: "/content/third_party/SMPLer-X"
   conda_root: "/content/miniconda3"
-  model_name: "smpler_x_s32"
-  checkpoint: "smpler_x_s32.pth.tar"
-  alt_checkpoint: "smpler_x_b32.pth.tar"
-  backbone_checkpoint: "vitpose_small.pth"
+  model_name: "smpler_x_b32"
+  checkpoint: "smpler_x_b32.pth.tar"
+  fallback_model_name: "smpler_x_s32"
+  fallback_checkpoint: "smpler_x_s32.pth.tar"
+  alt_checkpoint: "smpler_x_s32.pth.tar"
+  backbone_checkpoint: "vitpose_base.pth"
   detector_checkpoint: "faster_rcnn_r50_fpn_1x_coco_20200130-047c8118.pth"
   detector_url: "https://download.openmmlab.com/mmdetection/v2.0/faster_rcnn/faster_rcnn_r50_fpn_1x_coco/faster_rcnn_r50_fpn_1x_coco_20200130-047c8118.pth"
   input_resolution: [512, 384]  # [H, W]
@@ -82,22 +85,28 @@ stage2c_disentangle:
   sam2_repo_url: "https://github.com/facebookresearch/sam2.git"
   sam2_dir: "/content/third_party/sam2"
   conda_root: "/content/miniconda3"
-  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_t.yaml"
-  sam2_checkpoint: "sam2.1_hiera_tiny.pt"
-  sam2_checkpoint_url: "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt"
-  sam2_alt_checkpoint: "sam2.1_hiera_small.pt"
+  sam2_model_cfg: "configs/sam2.1/sam2.1_hiera_b+.yaml"
+  sam2_checkpoint: "sam2.1_hiera_base_plus.pt"
+  sam2_checkpoint_url: "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_base_plus.pt"
+  sam2_fallback_cfg: "configs/sam2.1/sam2.1_hiera_t.yaml"
+  sam2_fallback_checkpoint: "sam2.1_hiera_tiny.pt"
+  sam2_alt_checkpoint: "sam2.1_hiera_tiny.pt"
   sam2_dtype: "float16"  # Replaced official bfloat16 for T4
+  multiview_azimuths_deg: [0, 60, 120, 180, 240, 300]
+  multiview_render_size: 512
   output_mask: "outputs/stage2c_disentangle/garment_mask.png"
   output_garment_obj: "outputs/stage2c_disentangle/garment_layer.obj"
+  output_non_garment_obj: "outputs/stage2c_disentangle/non_garment_layer.obj"
   output_inner_body_opt: "outputs/stage2c_disentangle/inner_body_opt.obj"
   metadata_json: "outputs/stage2c_disentangle/stage2c_metadata.json"
   penetration_solver:
-    target_penetration_pct: 1.0  # Must be strictly < 1.0%
-    sdf_margin_eps: 0.002
+    target_penetration_pct: 0.5  # Exact watertight body-SDF target (< 0.5%, ideal 0.0%)
+    clearance_mm: 6.0            # Normalized outward clearance margin (6 mm on 1.70 m body)
+    sdf_margin_eps: 0.0035
     lambda_reg: 0.05
     lambda_lap: 0.25
-    max_iters: 150
-    step_size: 0.35
+    max_iters: 120
+    step_size: 0.45
 
 stage3_eval:
   penetration_threshold_pct: 1.0  # Must be strictly < 1.0%

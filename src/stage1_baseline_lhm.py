@@ -130,6 +130,7 @@ def build_isolated_env(conda_root: str | Path, env_name: str) -> Dict[str, str]:
     env["CONDA_DEFAULT_ENV"] = env_name
     env["PATH"] = f"{env_bin}:{env.get('PATH', '')}"
     env["PYTHONUNBUFFERED"] = "1"
+    env["PIP_NO_CACHE_DIR"] = "1"
     return env
 
 
